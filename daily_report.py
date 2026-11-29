@@ -41,11 +41,16 @@ AIHOT_ACTOR_ID = (os.environ.get("AIHOT_ACTOR_ID") or "7c9e6679-7425-40de-944b-e
 
 KEYWORDS = [
     "agent", "skill", "skills", "mcp", "mcp-server", "claude-code", "claude-skill",
-    "ai-agent", "multi-agent", "codex", "openclaw", "agentic", "langchain",
-    "langgraph", "crewai", "autogen", "rag", "llm", "gpt", "claude", "gemini",
-    "prompt-engineering", "function-calling", "tool-use", "workflow-automation",
-    "copilot", "deepseek", "openai", "anthropic", "cursor", "subagent",
+    "claude", "cursor", "plugin", "plugins", "superpowers", "ai-agent", "multi-agent",
+    "codex", "openclaw", "agentic", "langchain", "langgraph", "crewai", "autogen",
+    "rag", "llm", "gpt", "gemini", "prompt", "function-calling", "tool-use",
+    "workflow", "copilot", "deepseek", "openai", "anthropic", "subagent", "cli",
 ]
+
+STRONG_SKILL_AGENT_KW = (
+    "skill", "skills", "agent", "agentic", "mcp", "claude", "codex",
+    "cursor", "openclaw", "plugin", "plugins", "superpowers", "subagent", "copilot",
+)
 
 MAX_GITHUB_CANDIDATES = 15
 MAX_HN_STORIES = 5
@@ -269,8 +274,129 @@ def fetch_aihot():
 
 
 # ---------------------------------------------------------------------------
-# 数据源 2：GitHub 热门 Agent / Skill / MCP / AI 工具（重点保留并增强）
+# 免费免 Key 中文翻译（用于无 LLM / Key 失效时保证 GitHub 与论文全中文可读）
 # ---------------------------------------------------------------------------
+
+def _is_mostly_chinese(text):
+    if not text:
+        return True
+    cjk = len(re.findall(r"[\u4e00-\u9fff]", text))
+    return cjk >= 8 and (cjk / max(len(text), 1)) >= 0.25
+
+
+def _polish_ai_zh(text):
+    """修正常见机翻 AI 术语，使中文简介更贴近开发者阅读习惯。"""
+    replacements = [
+        ("代理技能", "Agent Skill"),
+        ("编码代理", "编程 Agent"),
+        ("软件代理", "软件 Agent"),
+        ("AI 代理", "AI Agent"),
+        ("座席", "Agent"),
+    ]
+    for old, new in replacements:
+        text = text.replace(old, new)
+    return text
+
+
+def translate_to_zh(text):
+    text = re.sub(r"\s+", " ", (text or "")).strip()
+    if not text or _is_mostly_chinese(text):
+        return text
+
+    # 1. Google Translate 公开接口（免 Key）
+    try:
+        url = (
+            "https://translate.googleapis.com/translate_a/single"
+            f"?client=gtx&sl=auto&tl=zh-CN&dt=t&q={quote(text[:500])}"
+        )
+        data = http_get_json(url, {"User-Agent": "Mozilla/5.0"}, timeout=12)
+        if isinstance(data, list) and data and isinstance(data[0], list):
+            zh = "".join(seg[0] for seg in data[0] if isinstance(seg, list) and seg and seg[0]).strip()
+            if zh:
+                return _polish_ai_zh(zh)
+    except Exception:
+        pass
+
+    # 2. MyMemory 备选接口（免 Key）
+    try:
+        url = f"https://api.mymemory.translated.net/get?q={quote(text[:400])}&langpair=en|zh-CN"
+        data = http_get_json(url, {"User-Agent": "Mozilla/5.0"}, timeout=12)
+        zh = ((data or {}).get("responseData") or {}).get("translatedText", "").strip()
+        if zh and "MYMEMORY WARNING" not in zh.upper():
+            return _polish_ai_zh(zh)
+    except Exception:
+        pass
+
+    return text
+
+
+# ---------------------------------------------------------------------------
+# 数据源 2：GitHub 时下最热 / 涨星最快 Agent & Skill 项目（Trending + Search + AIHOT）
+# ---------------------------------------------------------------------------
+
+def fetch_github_trending(since="daily"):
+    """抓取 GitHub Trending（daily / weekly）获取真实今日/本周涨星数据。"""
+    raw = http_get(
+        f"https://github.com/trending?since={since}",
+        {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"},
+        timeout=20,
+    )
+    if not raw:
+        return {}
+    html_text = raw.decode("utf-8", errors="ignore")
+    results = {}
+    period_re = re.compile(r"([\d,]+)\s+stars\s+(?:today|this week)", re.I)
+
+    for block in html_text.split('<article class="Box-row">')[1:]:
+        m_repo = re.search(r'<h2[^>]*>.*?href="/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)"', block, re.S)
+        if not m_repo:
+            continue
+        full_name = m_repo.group(1).strip()
+        m_desc = re.search(r'<p[^>]*>(.*?)</p>', block, re.S)
+        desc = ""
+        if m_desc:
+            desc = re.sub(r"<[^>]+>", " ", m_desc.group(1))
+            desc = re.sub(r"\s+", " ", desc).strip()
+        m_stars = period_re.search(block)
+        period_stars = int(m_stars.group(1).replace(",", "")) if m_stars else 0
+        results[full_name.lower()] = {
+            "name": full_name,
+            "description": desc,
+            "period_stars": period_stars,
+        }
+    return results
+
+
+def _fetch_repo_readme_excerpt(full_name, headers):
+    """当仓库 description 过短时，从 README 提取首段有实质内容的用途说明。"""
+    readme_headers = dict(headers)
+    readme_headers["Accept"] = "application/vnd.github.raw+json"
+    raw = http_get(f"https://api.github.com/repos/{full_name}/readme", readme_headers, timeout=12)
+    if not raw:
+        return ""
+    text = raw.decode("utf-8", errors="ignore")
+    # 去掉代码块与 HTML 块
+    text = re.sub(r"```.*?```", " ", text, flags=re.S)
+    text = re.sub(r"<!--.*?-->", " ", text, flags=re.S)
+    text = re.sub(r"<[^>]+>", " ", text)
+    # 去掉徽章图片与纯链接图片
+    text = re.sub(r"\[!\[[^\]]*\]\([^\)]*\)\]\([^\)]*\)", " ", text)
+    text = re.sub(r"!\[[^\]]*\]\([^\)]*\)", " ", text)
+    # Markdown 链接保留可见文本
+    text = re.sub(r"\[([^\]]+)\]\([^\)]+\)", r"\1", text)
+
+    paragraphs = []
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or s.startswith(("#", ">", "|", "---", "===", "*", "-")):
+            continue
+        s = re.sub(r"[`*_~]+", "", s).strip()
+        if len(s) >= 28 and not s.lower().startswith(("http", "npm ", "pip ", "git ", "brew ", "curl ")):
+            paragraphs.append(s)
+        if len(" ".join(paragraphs)) >= 180:
+            break
+    return " ".join(paragraphs)[:260]
+
 
 def fetch_github(token=None, extra_repos=None):
     headers = {"Accept": "application/vnd.github+json"}
@@ -285,26 +411,41 @@ def fetch_github(token=None, extra_repos=None):
     repos = {}
     aihot_mentioned_set = {r.lower() for r in (extra_repos or [])}
 
-    # 1. 优先补充 AIHOT 当日提及的开源仓库
-    for repo_name in (extra_repos or [])[:4]:
-        item = http_get_json(f"https://api.github.com/repos/{repo_name}", headers)
+    # 1. GitHub Trending 今日热榜 & 本周热榜（最真实的当下涨星最快榜）
+    trending_daily = fetch_github_trending("daily")
+    trending_weekly = fetch_github_trending("weekly")
+    log.info(f"   GitHub Trending: 今日 {len(trending_daily)} 个 / 本周 {len(trending_weekly)} 个")
+
+    trending_candidates = {}
+    for key, info in list(trending_daily.items()) + list(trending_weekly.items()):
+        combined = f"{info['name']} {info.get('description', '')}".lower()
+        if any(kw in combined for kw in KEYWORDS):
+            trending_candidates[key] = info["name"]
+
+    for repo_name in list(trending_candidates.values())[:12]:
+        item = http_get_json(f"https://api.github.com/repos/{repo_name}", headers, timeout=12)
         if item and item.get("full_name") and not item.get("archived"):
             repos[item["full_name"]] = item
 
-    # 2. 多层次搜索：兼顾“近期新爆火”与“Skill/Agent/MCP 活跃工具”，避免老牌 mega-repo 天天霸榜
+    # 2. 补充 AIHOT 当日提及的开源仓库
+    for repo_name in (extra_repos or [])[:4]:
+        if repo_name not in repos:
+            item = http_get_json(f"https://api.github.com/repos/{repo_name}", headers, timeout=12)
+            if item and item.get("full_name") and not item.get("archived"):
+                repos[item["full_name"]] = item
+
+    # 3. GitHub Search API：极速爆发新星 + Skill / Agent / MCP 专项
     queries = [
-        # 最近 30 天内新建的爆发项目（Agent / Skill / MCP / Claude Code / Codex / OpenClaw）
-        f"(agent OR skill OR mcp OR claude-code OR codex OR openclaw) created:>{month_ago} stars:>=30",
+        # 最近 7 天刚诞生就爆火的 Agent / Skill / MCP / Claude / Codex 项目
+        f"(agent OR skill OR mcp OR claude OR codex OR openclaw) created:>{week_ago} stars:>=30",
+        # 最近 30 天内新建的爆发项目
+        f"(agent OR skill OR mcp OR claude-code OR codex OR openclaw) created:>{month_ago} stars:>=80",
         # Skill 专项（覆盖未打 topic 的爆款 Skill 合集与工具）
         f"(\"agent skill\" OR \"agent skills\" OR \"claude skill\" OR \"claude-code\" OR \"codex skill\") pushed:>{two_weeks_ago} stars:>=30",
-        # topic:agent-skill 活跃项目
+        # topic:agent-skill / claude-code / mcp-server / ai-agent 专项
         f"topic:agent-skill pushed:>{two_weeks_ago} stars:>=20",
-        # topic:claude-code 活跃项目
         f"topic:claude-code pushed:>{two_weeks_ago} stars:>=50",
-        # topic:mcp-server 中高活跃项目（限制上限，避免固定大仓库垄断）
         f"topic:mcp-server pushed:>{two_weeks_ago} stars:50..35000",
-        # topic:ai-agent 近期活跃黑马
-        f"topic:ai-agent pushed:>{week_ago} stars:80..25000",
     ]
 
     for q in queries:
@@ -318,13 +459,20 @@ def fetch_github(token=None, extra_repos=None):
     candidates = []
     for repo in repos.values():
         full_name = repo.get("full_name", "")
+        key = full_name.lower()
         stars = repo.get("stargazers_count", 0)
-        desc = repo.get("description") or ""
+        desc = (repo.get("description") or "").strip()
         topics = repo.get("topics") or []
         combined = f"{full_name} {desc} {' '.join(topics)}".lower()
 
-        is_aihot_ref = full_name.lower() in aihot_mentioned_set
-        if not is_aihot_ref and (stars < 25 or not any(kw in combined for kw in KEYWORDS)):
+        stars_today = (trending_daily.get(key) or {}).get("period_stars", 0)
+        stars_week = (trending_weekly.get(key) or {}).get("period_stars", 0)
+        is_aihot_ref = key in aihot_mentioned_set
+        is_trending = stars_today > 0 or stars_week > 0
+
+        if not is_aihot_ref and not is_trending and (stars < 25 or not any(kw in combined for kw in KEYWORDS)):
+            continue
+        if is_trending and not any(kw in combined for kw in KEYWORDS):
             continue
 
         created = repo.get("created_at", "")
@@ -338,39 +486,61 @@ def fetch_github(token=None, extra_repos=None):
 
         is_new = age_days <= 30
         stars_per_day = round(stars / age_days, 1)
-        is_skill_or_agent = any(
-            kw in combined
-            for kw in ("skill", "agent", "mcp", "claude-code", "codex", "openclaw", "agentic")
-        )
+        is_skill_or_agent = any(kw in combined for kw in STRONG_SKILL_AGENT_KW)
 
-        # 综合排序分：近期高增速新星 + AIHOT 提及 + Skill/Agent 相关性
+        if stars_today > 0:
+            growth_label = f"🔥今日 +{stars_today:,}★"
+        elif stars_week > 0:
+            growth_label = f"📈本周 +{stars_week:,}★"
+        elif is_new:
+            growth_label = f"✨新星 · 日均 +{stars_per_day}★"
+        else:
+            growth_label = f"日均 +{stars_per_day}★"
+
+        # 排序分：优先「当下今日/本周涨星最快」+「近期新星高速爆发」+「Skill/Agent 核心相关」
         rank_score = (
-            min(stars_per_day * 18, 600)
-            + min(stars / 80.0, 250)
-            + (220 if is_new else 0)
-            + (180 if is_aihot_ref else 0)
-            + (120 if is_skill_or_agent else 0)
+            min(stars_today * 2.2, 1400)
+            + (420 if stars_today >= 100 else 0)
+            + min(stars_week * 0.45, 750)
+            + (220 if stars_week >= 300 else 0)
+            + min(stars_per_day * 1.6, 650)
+            + (240 if age_days <= 14 else (140 if is_new else 0))
+            + (260 if is_skill_or_agent else 0)
+            + (200 if is_aihot_ref else 0)
         )
 
         candidates.append({
             "name": full_name,
             "url": repo.get("html_url", ""),
             "description": desc or "暂无描述",
+            "readme_excerpt": "",
             "stars": stars,
+            "stars_today": stars_today,
+            "stars_week": stars_week,
             "forks": repo.get("forks_count", 0),
             "language": repo.get("language") or "未知",
             "topics": topics[:6],
             "is_new": is_new,
             "age_days": age_days,
             "stars_per_day": stars_per_day,
+            "growth_label": growth_label,
             "from_aihot": is_aihot_ref,
             "_rank_score": rank_score,
         })
 
     candidates.sort(key=lambda r: r["_rank_score"], reverse=True)
-    for c in candidates:
+    top_candidates = candidates[:MAX_GITHUB_CANDIDATES]
+
+    # 对前 6 个重点候选，若官方简介过短（如仅 "Agent skills"），自动读取 README 首段补充用途说明
+    for c in top_candidates[:6]:
+        if len(c["description"]) < 45 or c["description"] == "暂无描述":
+            excerpt = _fetch_repo_readme_excerpt(c["name"], headers)
+            if excerpt:
+                c["readme_excerpt"] = excerpt
+
+    for c in top_candidates:
         c.pop("_rank_score", None)
-    return candidates[:MAX_GITHUB_CANDIDATES]
+    return top_candidates
 
 
 # ---------------------------------------------------------------------------
@@ -591,12 +761,13 @@ def generate_content(aihot, github, arxiv, hn, producthunt, techcrunch, api_key)
     product_text = _fmt_aihot_items(by_cat.get("ai-products", []), 6)
     tip_text = _fmt_aihot_items(by_cat.get("tip", []), 6)
 
-    # 3. GitHub 候选项目（重点保留）
+    # 3. GitHub 候选项目（重点保留：Trending 涨星榜 + 新星榜 + AIHOT 反哺）
     gh_text = "\n".join(
-        f"- {p['name']} (★{p['stars']:,}, 建库{p['age_days']}天, 日均+{p['stars_per_day']}★"
-        f"{', 🔥新星' if p.get('is_new') else ''}{', AIHOT提及' if p.get('from_aihot') else ''})\n"
+        f"- {p['name']} (★{p['stars']:,}, {p.get('growth_label', '')}, 建库{p['age_days']}天"
+        f"{', AIHOT提及' if p.get('from_aihot') else ''})\n"
         f"  语言: {p['language']} | 标签: {', '.join(p.get('topics', []))}\n"
-        f"  简介: {p['description']}\n"
+        f"  简介: {p['description']}"
+        f"{(chr(10) + '  README摘录: ' + p['readme_excerpt']) if p.get('readme_excerpt') else ''}\n"
         f"  链接: {p['url']}"
         for p in github
     )
@@ -693,8 +864,9 @@ def generate_content(aihot, github, arxiv, hn, producthunt, techcrunch, api_key)
   "github_picks": [
     {{
       "name": "owner/repo（必须与 GitHub 候选列表完全一致）",
-      "summary": "130-190字推荐语：1) 解决什么具体痛点 2) 核心玩法/能力（特别突出 Agent、Skill、MCP、工作流等亮点）3) 为什么值得现在关注 4) 最适合哪类人上手。",
+      "summary": "110-180字中文推荐语，开头一句话直接讲清楚「这个 Skill/Agent 是干嘛用的」，再说明核心玩法与适用人群。",
       "stars": 1234,
+      "growth_label": "照抄候选列表中的涨星标签（如 🔥今日 +819★）",
       "url": "https://github.com/owner/repo",
       "is_new": true,
       "tags": ["Agent", "Skill"]
@@ -752,6 +924,12 @@ def generate_content(aihot, github, arxiv, hn, producthunt, techcrunch, api_key)
         if text.endswith("```"):
             text = text[:-3]
         parsed = json.loads(text.strip())
+        # 补齐 LLM 可能漏掉的 growth_label
+        gh_meta = {p["name"].lower(): p for p in github}
+        for g in parsed.get("github_picks", []):
+            meta = gh_meta.get((g.get("name") or "").lower())
+            if meta and not g.get("growth_label"):
+                g["growth_label"] = meta.get("growth_label", "")
         log.info("DeepSeek 内容生成成功")
         return parsed
     except HTTPError as e:
@@ -838,23 +1016,32 @@ def _fallback(aihot, github, arxiv, hn, producthunt, techcrunch):
         for p in arxiv[: 2 - len(papers)]:
             papers.append({
                 "title": p["title"],
-                "plain_explain": p["summary"][:280],
-                "why_care": "arXiv 最新 AI/Agent 相关研究。",
+                "plain_explain": translate_to_zh(p["summary"][:320]),
+                "why_care": "arXiv 最新 AI / Agent 前沿研究。",
                 "url": p["url"],
             })
 
-    # 4. GitHub 热门 Agent / Skill 项目
-    gh_picks = [
-        {
+    # 4. GitHub 时下最热 / 涨星最快 Agent & Skill 项目（自动中文简介 + README 补全）
+    gh_picks = []
+    for p in github[:5]:
+        raw_desc = p.get("description", "")
+        excerpt = p.get("readme_excerpt", "")
+        if excerpt and (len(raw_desc) < 45 or raw_desc == "暂无描述"):
+            base_text = excerpt
+        else:
+            base_text = raw_desc
+        zh_desc = translate_to_zh(base_text)
+        lang = p.get("language")
+        lang_suffix = f"（{lang}）" if lang and lang != "未知" else ""
+        gh_picks.append({
             "name": p["name"],
-            "summary": f"{p['description']}（语言：{p['language']}，日均 +{p['stars_per_day']} ★）",
+            "summary": f"{zh_desc}{lang_suffix}",
             "stars": p["stars"],
+            "growth_label": p.get("growth_label", ""),
             "url": p["url"],
             "is_new": p.get("is_new", False),
-            "tags": p.get("topics", [])[:4] or ([p["language"]] if p.get("language") and p["language"] != "未知" else ["Agent", "AI"]),
-        }
-        for p in github[:5]
-    ]
+            "tags": p.get("topics", [])[:4] or ([lang] if lang and lang != "未知" else ["Agent", "Skill"]),
+        })
 
     # 5. 落地风向标
     landing = []
@@ -867,15 +1054,15 @@ def _fallback(aihot, github, arxiv, hn, producthunt, techcrunch):
     if len(landing) < 2:
         for p in (producthunt + techcrunch)[: 2 - len(landing)]:
             landing.append({
-                "title": p["title"],
-                "content": p.get("description", ""),
+                "title": translate_to_zh(p["title"]),
+                "content": translate_to_zh(p.get("description", "")),
                 "url": p.get("url", ""),
             })
 
     raw_headline = (daily.get("lead") or {}).get("title") or (top_stories[0]["title"] if top_stories else "AI 生态持续高速演进")
     headline = raw_headline[:50] + "…" if len(raw_headline) > 50 else raw_headline
     return {
-        "headline": headline[:32],
+        "headline": headline,
         "top_stories": top_stories,
         "notable_voices": voices,
         "papers": papers,
@@ -954,7 +1141,14 @@ def render_webpage(content, archive_dates=None):
     # 4. 热门开源项目（GitHub Agent / Skill / MCP / 工具）
     github_html = ""
     for g in gh_picks[:5]:
-        badge = '<span class="badge imp-new">近期新星</span>' if g.get("is_new") else ""
+        growth = g.get("growth_label", "")
+        if growth:
+            badge_cls = "imp-high" if "今日" in growth else "imp-new"
+            badge = f'<span class="badge {badge_cls}">{html_escape(growth)}</span>'
+        elif g.get("is_new"):
+            badge = '<span class="badge imp-new">近期新星</span>'
+        else:
+            badge = ""
         try:
             stars = f"{int(g.get('stars', 0)):,}"
         except (ValueError, TypeError):
@@ -1131,10 +1325,10 @@ def build_feishu_card(content, page_url=""):
         elements.append({"tag": "div", "text": {"tag": "lark_md", "content": "\n\n".join(lines)}})
         elements.append({"tag": "hr"})
 
-    # 板块 2：热门开源项目（Agent / Skill / 工具，重点在飞书卡片中完整展示）
+    # 板块 2：热门开源项目（Agent / Skill / 工具，重点在飞书卡片中用中文讲清用途与涨星速度）
     gh_picks = content.get("github_picks", [])[:5]
     if gh_picks:
-        lines = ["⭐ **热门 Skill / Agent 开源项目**"]
+        lines = ["⭐ **热门 Skill / Agent 开源项目（涨星飙升榜）**"]
         for g in gh_picks:
             name = _esc_md(g.get("name", ""))
             url = g.get("url", "")
@@ -1142,13 +1336,14 @@ def build_feishu_card(content, page_url=""):
                 stars = f"{int(g.get('stars', 0)):,}"
             except (ValueError, TypeError):
                 stars = str(g.get("stars", 0))
-            new_tag = " `新星`" if g.get("is_new") else ""
+            growth = _esc_md(g.get("growth_label", ""))
+            meta = f"★ {stars} · {growth}" if growth else (f"★ {stars} · 新星" if g.get("is_new") else f"★ {stars}")
             summary = _esc_md(g.get("summary", ""))
-            if len(summary) > 68:
-                summary = summary[:68] + "…"
+            if len(summary) > 115:
+                summary = summary[:115] + "…"
             name_md = f"[{name}]({url})" if url.startswith(("http://", "https://")) else name
-            lines.append(f"• **{name_md}**（★ {stars}）{new_tag}：{summary}")
-        elements.append({"tag": "div", "text": {"tag": "lark_md", "content": "\n".join(lines)}})
+            lines.append(f"• **{name_md}**（{meta}）\n  {summary}")
+        elements.append({"tag": "div", "text": {"tag": "lark_md", "content": "\n\n".join(lines)}})
         elements.append({"tag": "hr"})
 
     # 板块 3：大佬观点 / 论文 / 落地风向标 速览
