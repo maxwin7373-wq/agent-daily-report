@@ -28,8 +28,10 @@ import re
 import smtplib
 import time
 from datetime import datetime, timedelta, timezone
+from email.header import Header
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+from email.utils import formataddr
 from html import escape as html_escape
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -41,7 +43,7 @@ from urllib.request import Request, urlopen
 # ---------------------------------------------------------------------------
 
 AIHOT_BASE_URL = "https://aihot.news"
-AIHOT_ACTOR_ID = os.environ.get("AIHOT_ACTOR_ID", "7c9e6679-7425-40de-944b-e07fc1f90ae7")
+AIHOT_ACTOR_ID = (os.environ.get("AIHOT_ACTOR_ID") or "7c9e6679-7425-40de-944b-e07fc1f90ae7").strip()
 
 KEYWORDS = [
     "agent", "skill", "skills", "mcp", "mcp-server", "claude-code", "claude-skill",
@@ -384,8 +386,8 @@ def fetch_github(token=None, extra_repos=None):
 def fetch_arxiv():
     categories = ["cs.AI", "cs.CL", "cs.LG", "cs.MA"]
     query = "+OR+".join(f"cat:{c}" for c in categories)
-    url = f"http://export.arxiv.org/api/query?search_query={query}&sortBy=submittedDate&sortOrder=descending&start=0&max_results=25"
-    data = http_get(url)
+    url = f"https://export.arxiv.org/api/query?search_query={query}&sortBy=submittedDate&sortOrder=descending&start=0&max_results=15"
+    data = http_get(url, timeout=20)
     if not data:
         return []
 
@@ -729,8 +731,8 @@ def generate_content(aihot, github, arxiv, hn, producthunt, techcrunch, api_key)
 7. 各板块之间不要重复报道同一条事件（例如已入选「今日必知」的条目，不要再重复放进「值得读的论文」或「落地风向标」）。
 8. 所有链接必须来自输入数据，严禁虚构链接或虚构人物言论。输出纯 JSON，不要 markdown 代码块。"""
 
-    api_base = os.environ.get("LLM_API_BASE", "https://api.deepseek.com/v1").rstrip("/")
-    model_name = os.environ.get("LLM_MODEL", "deepseek-chat")
+    api_base = (os.environ.get("LLM_API_BASE") or "https://api.deepseek.com/v1").strip().rstrip("/")
+    model_name = (os.environ.get("LLM_MODEL") or "deepseek-chat").strip()
 
     try:
         payload = {
@@ -1316,7 +1318,7 @@ def send_email(content, page_url):
         log.info("邮件配置不完整，跳过邮件备份")
         return
 
-    smtp_port = int(os.environ.get("SMTP_PORT", "587"))
+    smtp_port = int((os.environ.get("SMTP_PORT") or "587").strip())
     now = datetime.now(CN_TZ)
     date_str = now.strftime("%m月%d日")
     headline = content.get("headline", "")
@@ -1368,8 +1370,8 @@ def send_email(content, page_url):
 </body></html>"""
 
     msg = MIMEMultipart("alternative")
-    msg["Subject"] = f"AI 日报 · {date_str} · {headline}"
-    msg["From"] = f"AI 日报 <{smtp_user}>"
+    msg["Subject"] = Header(f"AI 日报 · {date_str} · {headline}", "utf-8")
+    msg["From"] = formataddr((str(Header("AI 日报", "utf-8")), smtp_user))
     msg["To"] = to_email
     msg.attach(MIMEText("请用 HTML 邮件客户端查看。", "plain", "utf-8"))
     msg.attach(MIMEText(email_html, "html", "utf-8"))
