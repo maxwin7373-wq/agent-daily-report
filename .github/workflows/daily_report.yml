@@ -2,8 +2,8 @@ name: 每日 AI 日报（AIHOT 增强 + 飞书推送）
 
 on:
   schedule:
-    # 北京时间每天 08:15（避开 AIHOT 08:00 日报生成窗口，确保拿到当日最新一期）
-    - cron: '15 0 * * *'
+    # 北京时间每天 09:00（UTC 01:00）
+    - cron: '0 1 * * *'
   workflow_dispatch:
 
 permissions:
