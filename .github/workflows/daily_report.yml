@@ -1,8 +1,9 @@
-name: 每日 AI 日报
+name: 每日 AI 日报（AIHOT 增强 + 飞书推送）
 
 on:
   schedule:
-    - cron: '0 0 * * *'
+    # 北京时间每天 08:15（避开 AIHOT 08:00 日报生成窗口，确保拿到当日最新一期）
+    - cron: '15 0 * * *'
   workflow_dispatch:
 
 permissions:
@@ -25,15 +26,26 @@ jobs:
 
       - name: 运行日报脚本
         env:
-          GITHUB_TOKEN: ${{ secrets.GH_PAT }}
+          GITHUB_TOKEN: ${{ secrets.GH_PAT || secrets.GITHUB_TOKEN }}
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          LLM_API_BASE: ${{ secrets.LLM_API_BASE }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+          # 飞书推送（二选一，或同时配置）
+          # 方式一：飞书群自定义机器人 Webhook（推荐，最简单）
+          FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
+          FEISHU_WEBHOOK_SECRET: ${{ secrets.FEISHU_WEBHOOK_SECRET }}
+          # 方式二：飞书自建应用机器人（支持私聊或群聊推送）
+          FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+          FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+          FEISHU_RECEIVE_ID: ${{ secrets.FEISHU_RECEIVE_ID }}
+          FEISHU_RECEIVE_ID_TYPE: ${{ secrets.FEISHU_RECEIVE_ID_TYPE }}
+          # 网页与邮件备份
+          PAGES_URL: ${{ secrets.PAGES_URL }}
           SMTP_SERVER: ${{ secrets.SMTP_SERVER }}
           SMTP_PORT: ${{ secrets.SMTP_PORT }}
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
           TO_EMAIL: ${{ secrets.TO_EMAIL }}
-          WECOM_WEBHOOK_URL: ${{ secrets.WECOM_WEBHOOK_URL }}
-          PAGES_URL: ${{ secrets.PAGES_URL }}
         run: python daily_report.py
 
       - name: 部署到 GitHub Pages

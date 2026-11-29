@@ -1,255 +1,435 @@
 #!/usr/bin/env python3
 """
-AI 日报 v3 —— 每日 AI 信息过滤器（增强版）
+AI 日报 v4 —— AIHOT 融合增强版（飞书机器人 + GitHub Pages + 邮件备份）
 
-信息源（6个）：
-  1. GitHub Search API — 热门 Agent/Skill/AI 项目
-  2. Hacker News      — AI 热议话题 + 高质量评论精华
-  3. arXiv            — 高影响力 AI 新论文
-  4. Reddit           — r/MachineLearning 等 AI 社区热帖
-  5. TechCrunch RSS   — AI 产品发布 / 融资新闻
-  6. Product Hunt RSS — 每日热门 AI 产品
+信息源策略：
+  1. AIHOT 公开 API (aihot.news) — 实时热点榜 / 每日要闻 / 精选动态 / 大佬观点 / 论文研究 / AI 产品与实战
+  2. GitHub Search API（重点保留并增强）— 热门 Agent / Skill / MCP / Claude Code / AI 工具开源项目（含近期新星榜）
+  3. arXiv API — 最新高价值 AI 论文（与 AIHOT 论文研究互补）
+  4. Hacker News — AI 热议话题与高赞评论（与 AIHOT 大佬观点互补）
+  5. Product Hunt RSS — 每日最新 AI 产品（与 AIHOT 产品/落地信号互补）
+  6. TechCrunch AI RSS — 仅在 AIHOT 不可用时作为兜底信源
 
-输出：
-  1. GitHub Pages 精美网页（完整日报，卡片式，手机友好）
-  2. 企业微信群机器人推送（摘要 + 网页链接）
-  3. QQ邮箱推送（备份渠道）
+输出渠道：
+  1. GitHub Pages 精美卡片网页（完整 6 大板块，手机/暗色模式友好）
+  2. 飞书机器人交互式卡片推送（支持群自定义机器人 Webhook / 加签，以及飞书自建应用机器人）
+  3. 邮件备份推送（可选，精简摘要 + 网页链接）
 """
 
-import os
+import argparse
+import base64
+import gzip
+import hashlib
+import hmac
 import json
-import sys
-import smtplib
 import logging
+import os
 import re
-from datetime import datetime, timezone, timedelta
+import smtplib
+import time
+from datetime import datetime, timedelta, timezone
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
-from urllib.request import urlopen, Request
+from html import escape as html_escape
+from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
-from pathlib import Path
-from html import escape as html_escape
+from urllib.request import Request, urlopen
 
 # ---------------------------------------------------------------------------
 # 配置
 # ---------------------------------------------------------------------------
 
+AIHOT_BASE_URL = "https://aihot.news"
+AIHOT_ACTOR_ID = os.environ.get("AIHOT_ACTOR_ID", "7c9e6679-7425-40de-944b-e07fc1f90ae7")
+
 KEYWORDS = [
-    "agent", "skill", "mcp", "mcp-server", "claude-code", "claude-skill",
-    "ai-agent", "multi-agent", "langchain", "langgraph", "crewai",
-    "autogen", "agentic", "rag", "llm", "gpt", "transformer",
-    "prompt-engineering", "function-calling", "tool-use",
-    "openclaw", "superagent", "workflow-automation", "copilot",
-    "deepseek", "openai", "anthropic", "gemini", "diffusion",
+    "agent", "skill", "skills", "mcp", "mcp-server", "claude-code", "claude-skill",
+    "ai-agent", "multi-agent", "codex", "openclaw", "agentic", "langchain",
+    "langgraph", "crewai", "autogen", "rag", "llm", "gpt", "claude", "gemini",
+    "prompt-engineering", "function-calling", "tool-use", "workflow-automation",
+    "copilot", "deepseek", "openai", "anthropic", "cursor", "subagent",
 ]
 
-SEARCH_TOPICS = [
-    "ai-agent", "agent-skill", "mcp-server", "claude-code",
-    "langchain", "multi-agent", "large-language-model",
-]
-
-MAX_GITHUB_PROJECTS = 5
-MAX_HN_STORIES = 8
+MAX_GITHUB_CANDIDATES = 15
+MAX_HN_STORIES = 5
 MAX_ARXIV_PAPERS = 5
-MAX_REDDIT_POSTS = 8
 CN_TZ = timezone(timedelta(hours=8))
+
+GITHUB_REPO_RE = re.compile(r"https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)")
+GITHUB_IGNORED_OWNERS = {
+    "features", "sponsors", "trending", "topics", "orgs", "settings",
+    "marketplace", "explore", "login", "signup", "pricing", "about",
+    "collections", "events", "issues", "pulls", "notifications", "blog",
+}
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
-# 通用 HTTP
+# 通用 HTTP（支持 gzip 压缩，满足 AIHOT API 要求）
 # ---------------------------------------------------------------------------
 
 def http_get(url, headers=None, timeout=30):
-    hdrs = {"User-Agent": "AIDailyReport/3.0"}
+    hdrs = {
+        "User-Agent": f"AIDailyReport/4.0 aihot-actor/{AIHOT_ACTOR_ID}",
+        "Accept-Encoding": "gzip",
+    }
     if headers:
         hdrs.update(headers)
     try:
         req = Request(url, headers=hdrs)
         with urlopen(req, timeout=timeout) as resp:
-            return resp.read()
-    except (HTTPError, URLError, TimeoutError) as e:
-        log.warning(f"HTTP 失败: {url} -> {e}")
+            raw = resp.read()
+            encoding = (resp.headers.get("Content-Encoding") or "").lower()
+            if encoding == "gzip" or raw[:2] == b"\x1f\x8b":
+                raw = gzip.decompress(raw)
+            return raw
+    except (HTTPError, URLError, TimeoutError, OSError) as e:
+        log.warning(f"HTTP GET 失败: {url} -> {e}")
         return None
 
 
-def http_get_json(url, headers=None):
-    data = http_get(url, headers)
-    if data:
-        try:
-            return json.loads(data.decode())
-        except Exception:
-            return None
-    return None
+def http_get_json(url, headers=None, timeout=30):
+    data = http_get(url, headers=headers, timeout=timeout)
+    if not data:
+        return None
+    try:
+        return json.loads(data.decode("utf-8"))
+    except Exception as e:
+        log.warning(f"JSON 解析失败: {url} -> {e}")
+        return None
+
+
+def http_post_json(url, payload, headers=None, timeout=20):
+    hdrs = {
+        "Content-Type": "application/json; charset=utf-8",
+        "User-Agent": "AIDailyReport/4.0",
+    }
+    if headers:
+        hdrs.update(headers)
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = Request(url, data=body, headers=hdrs, method="POST")
+    with urlopen(req, timeout=timeout) as resp:
+        raw = resp.read()
+        encoding = (resp.headers.get("Content-Encoding") or "").lower()
+        if encoding == "gzip" or raw[:2] == b"\x1f\x8b":
+            raw = gzip.decompress(raw)
+        return json.loads(raw.decode("utf-8"))
 
 
 # ---------------------------------------------------------------------------
-# 数据源 1：GitHub
+# 数据源 1：AIHOT 公开 API（aihot.news）
 # ---------------------------------------------------------------------------
 
-def fetch_github(token=None):
+def _pick_aihot_link(item):
+    links = item.get("links") or {}
+    return links.get("original") or links.get("aihot") or links.get("story") or ""
+
+
+def _extract_github_repos(text):
+    repos = []
+    if not text:
+        return repos
+    for match in GITHUB_REPO_RE.findall(text):
+        clean = match.rstrip(".,;:!?)\"'").removesuffix(".git")
+        parts = clean.split("/")
+        if len(parts) == 2 and parts[0].lower() not in GITHUB_IGNORED_OWNERS:
+            repos.append(f"{parts[0]}/{parts[1]}")
+    return repos
+
+
+def fetch_aihot():
+    """
+    从 AIHOT 公开只读 API 采集：
+      - /api/v1/hot-topics（多源聚簇实时热点榜 Top 10）
+      - /api/v1/dailies/latest（官方每日要闻）
+      - /api/v1/items?mode=selected&window=24h&limit=30（24h 精选）
+      - /api/v1/items?mode=all&window=24h&limit=60（24h 全分类高分池）
+    单次运行仅 4 次请求，遵守 AIHOT 压缩与频率规范。
+    """
+    aihot_headers = {"Accept": "application/json"}
+
+    hot_data = http_get_json(f"{AIHOT_BASE_URL}/api/v1/hot-topics", aihot_headers)
+    daily_data = http_get_json(f"{AIHOT_BASE_URL}/api/v1/dailies/latest", aihot_headers)
+    selected_data = http_get_json(
+        f"{AIHOT_BASE_URL}/api/v1/items?mode=selected&window=24h&limit=30",
+        aihot_headers,
+    )
+    all_data = http_get_json(
+        f"{AIHOT_BASE_URL}/api/v1/items?mode=all&window=24h&limit=60",
+        aihot_headers,
+    )
+
+    hot_topics = []
+    for t in (hot_data or {}).get("items", [])[:10]:
+        hot_topics.append({
+            "rank": t.get("rank", 0),
+            "title": t.get("title", ""),
+            "source": (t.get("source") or {}).get("name", "AIHOT"),
+            "source_count": t.get("sourceCount", 1),
+            "signal_count": t.get("signalCount", 0),
+            "source_names": t.get("sourceNames", []),
+            "url": _pick_aihot_link(t),
+            "aihot_url": (t.get("links") or {}).get("story") or (t.get("links") or {}).get("aihot", ""),
+        })
+
+    daily_report = {}
+    report_obj = (daily_data or {}).get("report")
+    if report_obj:
+        sections_items = []
+        for sec in report_obj.get("sections", []):
+            label = sec.get("label", "")
+            for it in sec.get("items", []):
+                sections_items.append({
+                    "section": label,
+                    "title": it.get("title", ""),
+                    "summary": it.get("summary", ""),
+                    "source": (it.get("source") or {}).get("name", "AIHOT"),
+                    "url": _pick_aihot_link(it),
+                    "aihot_url": (it.get("links") or {}).get("aihot", ""),
+                })
+        highlights = []
+        for it in report_obj.get("highlights", []):
+            highlights.append({
+                "title": it.get("title", ""),
+                "summary": it.get("summary", ""),
+                "source": (it.get("source") or {}).get("name", "AIHOT"),
+                "url": _pick_aihot_link(it),
+                "aihot_url": (it.get("links") or {}).get("aihot", ""),
+            })
+        daily_report = {
+            "date": report_obj.get("date", ""),
+            "url": (report_obj.get("links") or {}).get("aihot", f"{AIHOT_BASE_URL}/daily"),
+            "lead": report_obj.get("lead") or {},
+            "sections_items": sections_items,
+            "highlights": highlights,
+        }
+
+    # 合并 selected + all 并按 id 去重
+    merged = {}
+    for src_payload in (selected_data, all_data):
+        for it in (src_payload or {}).get("items", []):
+            item_id = it.get("id")
+            if not item_id:
+                continue
+            normalized = {
+                "id": item_id,
+                "title": it.get("title", ""),
+                "summary": it.get("summary", ""),
+                "category": it.get("category", "industry"),
+                "score": it.get("score") or 0,
+                "selected": bool(it.get("selected")),
+                "reason": it.get("reason") or "",
+                "source": (it.get("source") or {}).get("name", "AIHOT"),
+                "url": _pick_aihot_link(it),
+                "aihot_url": (it.get("links") or {}).get("aihot", ""),
+            }
+            if item_id not in merged or (normalized["selected"] and not merged[item_id]["selected"]):
+                merged[item_id] = normalized
+
+    all_items = sorted(
+        merged.values(),
+        key=lambda x: (1 if x["selected"] else 0, x["score"]),
+        reverse=True,
+    )
+
+    by_category = {
+        "selected": [x for x in all_items if x["selected"]][:12],
+        "opinion": [x for x in all_items if x["category"] == "opinion"][:10],
+        "paper": [x for x in all_items if x["category"] == "paper"][:8],
+        "ai-products": [x for x in all_items if x["category"] == "ai-products"][:8],
+        "tip": [x for x in all_items if x["category"] == "tip"][:8],
+        "industry": [x for x in all_items if x["category"] in ("industry", "ai-models")][:12],
+    }
+
+    # 提取 AIHOT 中提及的 GitHub 开源仓库，反哺热门开源项目板块
+    mentioned_repos = []
+    seen_repos = set()
+    for it in all_items:
+        for field in (it.get("url", ""), it.get("summary", ""), it.get("title", "")):
+            for repo_name in _extract_github_repos(field):
+                key = repo_name.lower()
+                if key not in seen_repos:
+                    seen_repos.add(key)
+                    mentioned_repos.append(repo_name)
+    for t in hot_topics:
+        for repo_name in _extract_github_repos(t.get("url", "")):
+            key = repo_name.lower()
+            if key not in seen_repos:
+                seen_repos.add(key)
+                mentioned_repos.append(repo_name)
+
+    ok = bool(hot_topics or daily_report or all_items)
+    return {
+        "ok": ok,
+        "hot_topics": hot_topics,
+        "daily_report": daily_report,
+        "by_category": by_category,
+        "all_items_count": len(all_items),
+        "mentioned_github_repos": mentioned_repos[:6],
+    }
+
+
+# ---------------------------------------------------------------------------
+# 数据源 2：GitHub 热门 Agent / Skill / MCP / AI 工具（重点保留并增强）
+# ---------------------------------------------------------------------------
+
+def fetch_github(token=None, extra_repos=None):
     headers = {"Accept": "application/vnd.github+json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
 
+    now_utc = datetime.now(timezone.utc)
+    week_ago = (now_utc - timedelta(days=7)).strftime("%Y-%m-%d")
+    two_weeks_ago = (now_utc - timedelta(days=14)).strftime("%Y-%m-%d")
+    month_ago = (now_utc - timedelta(days=30)).strftime("%Y-%m-%d")
+
     repos = {}
-    week_ago = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%d")
+    aihot_mentioned_set = {r.lower() for r in (extra_repos or [])}
 
-    for topic in SEARCH_TOPICS:
-        url = f"https://api.github.com/search/repositories?q=topic:{quote(topic)}+pushed:>{week_ago}&sort=stars&order=desc&per_page=8"
-        data = http_get_json(url, headers)
-        if data and "items" in data:
-            for item in data["items"]:
-                repos[item["full_name"]] = item
+    # 1. 优先补充 AIHOT 当日提及的开源仓库
+    for repo_name in (extra_repos or [])[:4]:
+        item = http_get_json(f"https://api.github.com/repos/{repo_name}", headers)
+        if item and item.get("full_name") and not item.get("archived"):
+            repos[item["full_name"]] = item
 
-    for q in ["AI agent framework 2026", "MCP server tool", "LLM agent skill"]:
-        url = f"https://api.github.com/search/repositories?q={quote(q)}+pushed:>{week_ago}&sort=stars&order=desc&per_page=5"
-        data = http_get_json(url, headers)
-        if data and "items" in data:
-            for item in data["items"]:
-                repos[item["full_name"]] = item
-
-    filtered = []
-    for repo in sorted(repos.values(), key=lambda r: r.get("stargazers_count", 0), reverse=True):
-        combined = (repo.get("full_name", "").lower() + " " +
-                    (repo.get("description") or "").lower() + " " +
-                    " ".join(t.lower() for t in repo.get("topics", [])))
-        if any(kw in combined for kw in KEYWORDS) and repo.get("stargazers_count", 0) >= 50:
-            created = repo.get("created_at", "")
-            is_new = False
-            if created:
-                try:
-                    ct = datetime.fromisoformat(created.replace("Z", "+00:00"))
-                    is_new = (datetime.now(timezone.utc) - ct).days <= 7
-                except ValueError:
-                    pass
-            filtered.append({
-                "name": repo["full_name"],
-                "url": repo.get("html_url", ""),
-                "description": repo.get("description") or "暂无描述",
-                "stars": repo.get("stargazers_count", 0),
-                "forks": repo.get("forks_count", 0),
-                "language": repo.get("language") or "未知",
-                "topics": repo.get("topics", [])[:6],
-                "is_new": is_new,
-            })
-
-    return filtered[:MAX_GITHUB_PROJECTS]
-
-
-# ---------------------------------------------------------------------------
-# 数据源 2：Hacker News（增强版，含评论精华）
-# ---------------------------------------------------------------------------
-
-def fetch_hn():
-    top_ids = http_get_json("https://hacker-news.firebaseio.com/v0/topstories.json")
-    if not top_ids:
-        return []
-
-    ai_kw = [
-        "ai", "gpt", "llm", "claude", "openai", "anthropic", "deepseek",
-        "gemini", "agent", "model", "transformer", "machine learning",
-        "neural", "diffusion", "reasoning", "rag", "mcp", "skill",
-        "copilot", "cursor", "coding assistant", "fine-tun", "embedding",
-        "artificial intelligence", "chatbot", "generative", "foundation model",
-        "multimodal", "vision language", "benchmark", "alignment",
+    # 2. 多层次搜索：兼顾“近期新爆火”与“Skill/Agent/MCP 活跃工具”，避免老牌 mega-repo 天天霸榜
+    queries = [
+        # 最近 30 天内新建的爆发项目（Agent / Skill / MCP / Claude Code / Codex / OpenClaw）
+        f"(agent OR skill OR mcp OR claude-code OR codex OR openclaw) created:>{month_ago} stars:>=30",
+        # Skill 专项（覆盖未打 topic 的爆款 Skill 合集与工具）
+        f"(\"agent skill\" OR \"agent skills\" OR \"claude skill\" OR \"claude-code\" OR \"codex skill\") pushed:>{two_weeks_ago} stars:>=30",
+        # topic:agent-skill 活跃项目
+        f"topic:agent-skill pushed:>{two_weeks_ago} stars:>=20",
+        # topic:claude-code 活跃项目
+        f"topic:claude-code pushed:>{two_weeks_ago} stars:>=50",
+        # topic:mcp-server 中高活跃项目（限制上限，避免固定大仓库垄断）
+        f"topic:mcp-server pushed:>{two_weeks_ago} stars:50..35000",
+        # topic:ai-agent 近期活跃黑马
+        f"topic:ai-agent pushed:>{week_ago} stars:80..25000",
     ]
 
-    stories = []
-    for sid in top_ids[:200]:
-        item = http_get_json(f"https://hacker-news.firebaseio.com/v0/item/{sid}.json")
-        if not item or item.get("type") != "story":
+    for q in queries:
+        url = f"https://api.github.com/search/repositories?q={quote(q)}&sort=stars&order=desc&per_page=8"
+        data = http_get_json(url, headers)
+        if data and "items" in data:
+            for item in data["items"]:
+                if not item.get("archived") and not item.get("fork"):
+                    repos[item["full_name"]] = item
+
+    candidates = []
+    for repo in repos.values():
+        full_name = repo.get("full_name", "")
+        stars = repo.get("stargazers_count", 0)
+        desc = repo.get("description") or ""
+        topics = repo.get("topics") or []
+        combined = f"{full_name} {desc} {' '.join(topics)}".lower()
+
+        is_aihot_ref = full_name.lower() in aihot_mentioned_set
+        if not is_aihot_ref and (stars < 25 or not any(kw in combined for kw in KEYWORDS)):
             continue
-        title_lower = (item.get("title") or "").lower()
-        if any(kw in title_lower for kw in ai_kw):
-            story = {
-                "title": item.get("title", ""),
-                "url": item.get("url", f"https://news.ycombinator.com/item?id={sid}"),
-                "hn_url": f"https://news.ycombinator.com/item?id={sid}",
-                "score": item.get("score", 0),
-                "comments_count": item.get("descendants", 0),
-                "top_comments": [],
-            }
 
-            # 抓取前5条高分评论
-            kid_ids = item.get("kids", [])[:10]
-            comments = []
-            for kid_id in kid_ids:
-                c = http_get_json(f"https://hacker-news.firebaseio.com/v0/item/{kid_id}.json")
-                if c and c.get("type") == "comment" and c.get("text") and not c.get("deleted"):
-                    # 清理 HTML 标签
-                    text = re.sub(r'<[^>]+>', ' ', c.get("text", ""))
-                    text = re.sub(r'\s+', ' ', text).strip()
-                    if len(text) > 20:
-                        comments.append({"text": text[:500], "by": c.get("by", "匿名")})
-                if len(comments) >= 5:
-                    break
+        created = repo.get("created_at", "")
+        age_days = 365
+        if created:
+            try:
+                ct = datetime.fromisoformat(created.replace("Z", "+00:00"))
+                age_days = max((now_utc - ct).days, 1)
+            except ValueError:
+                pass
 
-            story["top_comments"] = comments
-            stories.append(story)
+        is_new = age_days <= 30
+        stars_per_day = round(stars / age_days, 1)
+        is_skill_or_agent = any(
+            kw in combined
+            for kw in ("skill", "agent", "mcp", "claude-code", "codex", "openclaw", "agentic")
+        )
 
-        if len(stories) >= MAX_HN_STORIES:
-            break
+        # 综合排序分：近期高增速新星 + AIHOT 提及 + Skill/Agent 相关性
+        rank_score = (
+            min(stars_per_day * 18, 600)
+            + min(stars / 80.0, 250)
+            + (220 if is_new else 0)
+            + (180 if is_aihot_ref else 0)
+            + (120 if is_skill_or_agent else 0)
+        )
 
-    return sorted(stories, key=lambda s: s["score"], reverse=True)[:MAX_HN_STORIES]
+        candidates.append({
+            "name": full_name,
+            "url": repo.get("html_url", ""),
+            "description": desc or "暂无描述",
+            "stars": stars,
+            "forks": repo.get("forks_count", 0),
+            "language": repo.get("language") or "未知",
+            "topics": topics[:6],
+            "is_new": is_new,
+            "age_days": age_days,
+            "stars_per_day": stars_per_day,
+            "from_aihot": is_aihot_ref,
+            "_rank_score": rank_score,
+        })
+
+    candidates.sort(key=lambda r: r["_rank_score"], reverse=True)
+    for c in candidates:
+        c.pop("_rank_score", None)
+    return candidates[:MAX_GITHUB_CANDIDATES]
 
 
 # ---------------------------------------------------------------------------
-# 数据源 3：arXiv
+# 数据源 3：arXiv 最新 AI 论文（与 AIHOT 论文研究互补）
 # ---------------------------------------------------------------------------
 
 def fetch_arxiv():
     categories = ["cs.AI", "cs.CL", "cs.LG", "cs.MA"]
     query = "+OR+".join(f"cat:{c}" for c in categories)
-    url = f"http://export.arxiv.org/api/query?search_query={query}&sortBy=submittedDate&sortOrder=descending&start=0&max_results=30"
+    url = f"http://export.arxiv.org/api/query?search_query={query}&sortBy=submittedDate&sortOrder=descending&start=0&max_results=25"
     data = http_get(url)
     if not data:
         return []
 
-    text = data.decode("utf-8")
+    text = data.decode("utf-8", errors="ignore")
     papers = []
     entries = text.split("<entry>")[1:]
 
     ai_terms = [
-        "agent", "llm", "language model", "transformer", "reasoning",
-        "rag", "retrieval", "tool use", "multi-agent", "benchmark",
-        "fine-tun", "prompt", "instruct", "reward", "rlhf", "alignment",
-        "diffusion", "generation", "multimodal", "vision-language",
-        "skill", "planning", "chain-of-thought", "mcp", "scaling",
+        "agent", "llm", "language model", "reasoning", "multi-agent",
+        "tool use", "skill", "planning", "benchmark", "alignment",
+        "reinforcement learning", "rag", "multimodal", "mcp", "coding",
     ]
 
     for entry in entries:
         title_s = entry.find("<title>") + 7
         title_e = entry.find("</title>")
-        title = entry[title_s:title_e].strip().replace("\n", " ") if title_s > 6 else ""
+        title = re.sub(r"\s+", " ", entry[title_s:title_e]).strip() if title_s > 6 and title_e > title_s else ""
 
         summary_s = entry.find("<summary>") + 9
         summary_e = entry.find("</summary>")
-        summary = entry[summary_s:summary_e].strip().replace("\n", " ") if summary_s > 8 else ""
+        summary = re.sub(r"\s+", " ", entry[summary_s:summary_e]).strip() if summary_s > 8 and summary_e > summary_s else ""
 
         link = ""
         link_s = entry.find("<id>")
         if link_s >= 0:
-            link_e = entry.find("</id>")
+            link_e = entry.find("</id>", link_s)
             link = entry[link_s + 4:link_e].strip()
 
         authors = []
         rem = entry
         while "<name>" in rem and len(authors) < 4:
             ns = rem.find("<name>") + 6
-            ne = rem.find("</name>")
+            ne = rem.find("</name>", ns)
             if ns > 5 and ne > ns:
                 authors.append(rem[ns:ne].strip())
-            rem = rem[ne + 7:]
+                rem = rem[ne + 7:]
+            else:
+                break
 
-        combined = (title + " " + summary).lower()
-        if any(t in combined for t in ai_terms):
+        combined = f"{title} {summary}".lower()
+        if title and any(t in combined for t in ai_terms):
             papers.append({
                 "title": title,
-                "summary": summary[:800],
+                "summary": summary[:700],
                 "url": link,
                 "authors": authors,
             })
@@ -261,308 +441,453 @@ def fetch_arxiv():
 
 
 # ---------------------------------------------------------------------------
-# 数据源 4：Reddit AI 社区
+# 数据源 4：Hacker News 精简补充（高分讨论与评论精华）
 # ---------------------------------------------------------------------------
 
-def fetch_reddit():
-    subreddits = ["MachineLearning", "artificial", "LocalLLaMA"]
-    posts = []
-
-    for sub in subreddits:
-        url = f"https://www.reddit.com/r/{sub}/hot.json?limit=15"
-        data = http_get_json(url, {"User-Agent": "AIDailyReport/3.0"})
-        if not data or "data" not in data:
-            continue
-
-        for child in data["data"].get("children", []):
-            p = child.get("data", {})
-            if p.get("stickied"):
-                continue
-            score = p.get("score", 0)
-            if score < 20:
-                continue
-            posts.append({
-                "title": p.get("title", ""),
-                "url": p.get("url", ""),
-                "reddit_url": f"https://reddit.com{p.get('permalink', '')}",
-                "score": score,
-                "comments_count": p.get("num_comments", 0),
-                "subreddit": sub,
-                "selftext": (p.get("selftext") or "")[:300],
-            })
-
-    return sorted(posts, key=lambda p: p["score"], reverse=True)[:MAX_REDDIT_POSTS]
-
-
-# ---------------------------------------------------------------------------
-# 数据源 5：TechCrunch AI RSS
-# ---------------------------------------------------------------------------
-
-def fetch_techcrunch():
-    url = "https://techcrunch.com/category/artificial-intelligence/feed/"
-    data = http_get(url)
-    if not data:
+def fetch_hn():
+    top_ids = http_get_json("https://hacker-news.firebaseio.com/v0/topstories.json")
+    if not top_ids:
         return []
 
+    ai_kw = [
+        "ai", "gpt", "llm", "claude", "openai", "anthropic", "deepseek",
+        "gemini", "agent", "model", "machine learning", "reasoning",
+        "mcp", "skill", "cursor", "codex", "openclaw", "coding assistant",
+    ]
+
+    stories = []
+    for sid in top_ids[:100]:
+        item = http_get_json(f"https://hacker-news.firebaseio.com/v0/item/{sid}.json", timeout=10)
+        if not item or item.get("type") != "story" or item.get("score", 0) < 40:
+            continue
+        title_lower = (item.get("title") or "").lower()
+        if any(kw in title_lower for kw in ai_kw):
+            story = {
+                "title": item.get("title", ""),
+                "url": item.get("url", f"https://news.ycombinator.com/item?id={sid}"),
+                "hn_url": f"https://news.ycombinator.com/item?id={sid}",
+                "score": item.get("score", 0),
+                "comments_count": item.get("descendants", 0),
+                "top_comments": [],
+            }
+            comments = []
+            for kid_id in (item.get("kids") or [])[:6]:
+                c = http_get_json(f"https://hacker-news.firebaseio.com/v0/item/{kid_id}.json", timeout=8)
+                if c and c.get("type") == "comment" and c.get("text") and not c.get("deleted"):
+                    clean_text = re.sub(r"<[^>]+>", " ", c.get("text", ""))
+                    clean_text = re.sub(r"\s+", " ", clean_text).strip()
+                    if len(clean_text) > 30:
+                        comments.append({"text": clean_text[:350], "by": c.get("by", "匿名")})
+                if len(comments) >= 3:
+                    break
+            story["top_comments"] = comments
+            stories.append(story)
+
+        if len(stories) >= MAX_HN_STORIES:
+            break
+
+    return sorted(stories, key=lambda s: s["score"], reverse=True)[:MAX_HN_STORIES]
+
+
+# ---------------------------------------------------------------------------
+# 数据源 5：Product Hunt RSS（每日 AI 产品补充）
+# ---------------------------------------------------------------------------
+
+def _parse_rss_tag(item_xml, tag):
+    start = item_xml.find(f"<{tag}>")
+    if start < 0:
+        return ""
+    content = item_xml[start + len(tag) + 2:]
+    end = content.find(f"</{tag}>")
+    if end < 0:
+        return ""
+    val = content[:end].strip()
+    val = re.sub(r"<!\[CDATA\[|\]\]>", "", val)
+    val = re.sub(r"<[^>]+>", " ", val)
+    return re.sub(r"\s+", " ", val).strip()
+
+
+def fetch_producthunt():
+    data = http_get("https://www.producthunt.com/feed")
+    if not data:
+        return []
+    text = data.decode("utf-8", errors="ignore")
+    products = []
+    ai_kw = [
+        "ai", "gpt", "llm", "agent", "machine learning", "chatbot",
+        "copilot", "automat", "generative", "neural", "model", "mcp",
+    ]
+    for item in text.split("<item>")[1:25]:
+        title = _parse_rss_tag(item, "title")
+        link = _parse_rss_tag(item, "link")
+        desc = _parse_rss_tag(item, "description")[:220]
+        if title and any(kw in f"{title} {desc}".lower() for kw in ai_kw):
+            products.append({"title": title, "url": link, "description": desc})
+        if len(products) >= 5:
+            break
+    return products
+
+
+def fetch_techcrunch_fallback():
+    """仅当 AIHOT 不可用时作为兜底新闻源。"""
+    data = http_get("https://techcrunch.com/category/artificial-intelligence/feed/")
+    if not data:
+        return []
     text = data.decode("utf-8", errors="ignore")
     articles = []
-    items = text.split("<item>")[1:]
-
-    for item in items[:10]:
-        title = ""
-        t_s = item.find("<title>")
-        if t_s >= 0:
-            # Handle CDATA
-            t_content = item[t_s + 7:]
-            t_e = t_content.find("</title>")
-            title = t_content[:t_e].strip()
-            title = re.sub(r'<!\[CDATA\[|\]\]>', '', title).strip()
-
-        link = ""
-        l_s = item.find("<link>")
-        if l_s >= 0:
-            l_content = item[l_s + 6:]
-            l_e = l_content.find("</link>")
-            link = l_content[:l_e].strip()
-            link = re.sub(r'<!\[CDATA\[|\]\]>', '', link).strip()
-
-        desc = ""
-        d_s = item.find("<description>")
-        if d_s >= 0:
-            d_content = item[d_s + 13:]
-            d_e = d_content.find("</description>")
-            desc = d_content[:d_e].strip()
-            desc = re.sub(r'<!\[CDATA\[|\]\]>', '', desc)
-            desc = re.sub(r'<[^>]+>', '', desc).strip()[:300]
-
+    for item in text.split("<item>")[1:10]:
+        title = _parse_rss_tag(item, "title")
+        link = _parse_rss_tag(item, "link")
+        desc = _parse_rss_tag(item, "description")[:260]
         if title:
             articles.append({"title": title, "url": link, "description": desc})
-
     return articles
 
 
 # ---------------------------------------------------------------------------
-# 数据源 6：Product Hunt（每日热门）
+# DeepSeek 内容生成（AIHOT + 多源融合 Prompt）
 # ---------------------------------------------------------------------------
 
-def fetch_producthunt():
-    url = "https://www.producthunt.com/feed"
-    data = http_get(url)
-    if not data:
-        return []
-
-    text = data.decode("utf-8", errors="ignore")
-    products = []
-    items = text.split("<item>")[1:]
-
-    ai_kw = ["ai", "gpt", "llm", "agent", "machine learning", "chatbot",
-             "copilot", "automat", "generative", "neural", "model"]
-
-    for item in items[:20]:
-        title = ""
-        t_s = item.find("<title>")
-        if t_s >= 0:
-            t_content = item[t_s + 7:]
-            t_e = t_content.find("</title>")
-            title = t_content[:t_e].strip()
-            title = re.sub(r'<!\[CDATA\[|\]\]>', '', title).strip()
-
-        link = ""
-        l_s = item.find("<link>")
-        if l_s >= 0:
-            l_content = item[l_s + 6:]
-            l_e = l_content.find("</link>")
-            link = l_content[:l_e].strip()
-            link = re.sub(r'<!\[CDATA\[|\]\]>', '', link).strip()
-
-        desc = ""
-        d_s = item.find("<description>")
-        if d_s >= 0:
-            d_content = item[d_s + 13:]
-            d_e = d_content.find("</description>")
-            desc = d_content[:d_e].strip()
-            desc = re.sub(r'<!\[CDATA\[|\]\]>', '', desc)
-            desc = re.sub(r'<[^>]+>', '', desc).strip()[:200]
-
-        if title and any(kw in (title + " " + desc).lower() for kw in ai_kw):
-            products.append({"title": title, "url": link, "description": desc})
-
-    return products[:5]
+def _fmt_aihot_items(items, limit=8):
+    lines = []
+    for it in items[:limit]:
+        tag = "【AIHOT精选】" if it.get("selected") else ""
+        score_str = f"评分:{it['score']}" if it.get("score") else ""
+        reason = f"\n  精选理由: {it['reason']}" if it.get("reason") else ""
+        lines.append(
+            f"- {tag}{it['title']} ({it['source']} {score_str})\n"
+            f"  摘要: {it.get('summary', '')[:260]}{reason}\n"
+            f"  链接: {it.get('url', '')}"
+        )
+    return "\n".join(lines)
 
 
-# ---------------------------------------------------------------------------
-# DeepSeek 内容生成（优化版 Prompt）
-# ---------------------------------------------------------------------------
-
-def generate_content(github, hn, arxiv, reddit, techcrunch, producthunt, api_key):
+def generate_content(aihot, github, arxiv, hn, producthunt, techcrunch, api_key):
     if not api_key:
-        log.info("未配置 DEEPSEEK_API_KEY，使用基础模板")
-        return _fallback(github, hn, arxiv, reddit, techcrunch, producthunt)
+        log.info("未配置 DEEPSEEK_API_KEY，使用智能兜底模板")
+        return _fallback(aihot, github, arxiv, hn, producthunt, techcrunch)
 
-    # 构建详细的输入数据
+    # 1. AIHOT 实时热点榜
+    hot_text = "\n".join(
+        f"- [TOP {t['rank']}] {t['title']} (独立信源:{t['source_count']}个, 讨论信号:{t['signal_count']}, 来源:{t['source']})\n"
+        f"  链接: {t['url'] or t['aihot_url']}"
+        for t in aihot.get("hot_topics", [])[:10]
+    )
+
+    # 2. AIHOT 每日要闻
+    daily = aihot.get("daily_report") or {}
+    daily_lines = []
+    lead = daily.get("lead") or {}
+    if lead.get("title"):
+        daily_lines.append(f"- [头版导读] {lead['title']}: {lead.get('leadParagraph', '')} (链接: {daily.get('url', '')})")
+    for it in daily.get("sections_items", [])[:6]:
+        daily_lines.append(f"- [{it.get('section','要闻')}] {it['title']} ({it['source']}): {it.get('summary','')[:240]} | {it['url']}")
+    for it in daily.get("highlights", [])[:6]:
+        daily_lines.append(f"- [亮点] {it['title']} ({it['source']}): {it.get('summary','')[:240]} | {it['url']}")
+    daily_text = "\n".join(daily_lines)
+
+    by_cat = aihot.get("by_category") or {}
+    selected_text = _fmt_aihot_items(by_cat.get("selected", []), 8)
+    industry_text = _fmt_aihot_items(by_cat.get("industry", []), 8)
+    opinion_text = _fmt_aihot_items(by_cat.get("opinion", []), 8)
+    aihot_paper_text = _fmt_aihot_items(by_cat.get("paper", []), 6)
+    product_text = _fmt_aihot_items(by_cat.get("ai-products", []), 6)
+    tip_text = _fmt_aihot_items(by_cat.get("tip", []), 6)
+
+    # 3. GitHub 候选项目（重点保留）
     gh_text = "\n".join(
-        f"- {p['name']} (★{p['stars']:,}): {p['description']}\n  标签: {', '.join(p.get('topics', []))}"
+        f"- {p['name']} (★{p['stars']:,}, 建库{p['age_days']}天, 日均+{p['stars_per_day']}★"
+        f"{', 🔥新星' if p.get('is_new') else ''}{', AIHOT提及' if p.get('from_aihot') else ''})\n"
+        f"  语言: {p['language']} | 标签: {', '.join(p.get('topics', []))}\n"
+        f"  简介: {p['description']}\n"
+        f"  链接: {p['url']}"
         for p in github
     )
 
-    hn_text = ""
-    for s in hn:
-        hn_text += f"\n- 《{s['title']}》(热度:{s['score']}分, {s['comments_count']}条讨论)\n  链接: {s['url']}\n  讨论: {s['hn_url']}"
-        if s.get("top_comments"):
-            hn_text += "\n  精选评论:"
-            for c in s["top_comments"][:3]:
-                hn_text += f"\n    [{c['by']}]: {c['text'][:200]}"
-
+    # 4. arXiv 论文补充
     arxiv_text = "\n".join(
-        f"- 《{p['title']}》\n  作者: {', '.join(p['authors'])}\n  摘要: {p['summary'][:400]}\n  链接: {p['url']}"
+        f"- 《{p['title']}》\n  作者: {', '.join(p['authors'])}\n  摘要: {p['summary'][:360]}\n  链接: {p['url']}"
         for p in arxiv
     )
 
-    reddit_text = "\n".join(
-        f"- [{p['subreddit']}] {p['title']} (↑{p['score']}, {p['comments_count']}评论)\n  {p['selftext'][:150]}"
-        for p in reddit
-    )
+    # 5. HN 讨论补充
+    hn_lines = []
+    for s in hn:
+        block = f"- 《{s['title']}》(热度:{s['score']}, {s['comments_count']}评论) | {s['url']} (讨论:{s['hn_url']})"
+        for c in s.get("top_comments", [])[:2]:
+            block += f"\n    评论[@{c['by']}]: {c['text'][:180]}"
+        hn_lines.append(block)
+    hn_text = "\n".join(hn_lines)
 
-    tc_text = "\n".join(f"- {a['title']}: {a['description'][:150]}" for a in techcrunch)
-    ph_text = "\n".join(f"- {p['title']}: {p['description'][:100]}" for p in producthunt)
+    # 6. Product Hunt / TechCrunch 补充
+    ph_text = "\n".join(f"- {p['title']}: {p['description'][:140]} | {p['url']}" for p in producthunt)
+    tc_text = "\n".join(f"- {a['title']}: {a['description'][:160]} | {a['url']}" for a in techcrunch)
 
-    prompt = f"""你是一个专业的 AI 行业分析师，为中文读者编写每日 AI 日报。你的读者是对 AI 感兴趣但时间有限的人，他们希望在5分钟内了解 AI 世界正在发生什么。
+    prompt = f"""你是一位懂技术、懂产品、接地气的 AI 行业首席编辑，正在为中文读者编写今天的《AI 日报》。
+你的读者对 AI 前沿动态、Agent/Skill 开源生态和商业落地高度感兴趣，但每天只有 5 分钟阅读时间。
 
-以下是今日从 6 个来源收集的原始数据：
+以下是今天从 AIHOT（aihot.news 多源聚簇热度平台）以及 GitHub / arXiv / HN / Product Hunt 采集到的真实一手数据：
 
-=== GitHub 热门项目 ===
-{gh_text or "（今日无数据）"}
+=== 1. AIHOT 实时热点榜（按全网独立信源与讨论热度排序，极高参考价值） ===
+{hot_text or "（无数据）"}
 
-=== Hacker News 热议（含评论精华）===
-{hn_text or "（今日无数据）"}
+=== 2. AIHOT 每日要闻 ===
+{daily_text or "（无数据）"}
 
-=== arXiv 新论文 ===
-{arxiv_text or "（今日无数据）"}
+=== 3. AIHOT 24h 精选与行业/模型重磅 ===
+{selected_text or industry_text or "（无数据）"}
+{industry_text if selected_text else ""}
 
-=== Reddit AI 社区 ===
-{reddit_text or "（今日无数据）"}
+=== 4. AIHOT 大佬观点 & 社区深度声音 ===
+{opinion_text or "（无数据）"}
 
-=== TechCrunch AI 新闻 ===
-{tc_text or "（今日无数据）"}
+=== 5. AIHOT 论文与前沿研究 ===
+{aihot_paper_text or "（无数据）"}
 
-=== Product Hunt 热门 AI 产品 ===
-{ph_text or "（今日无数据）"}
+=== 6. AIHOT 产品发布 & 实战工作流 ===
+{product_text or "（无数据）"}
+{tip_text}
 
-请生成日报，严格按以下 JSON 格式返回：
+=== 7. GitHub 热门 Agent / Skill / MCP / AI 工具候选（★重点板块） ===
+{gh_text or "（无数据）"}
+
+=== 8. arXiv 最新 AI 论文补充 ===
+{arxiv_text or "（无数据）"}
+
+=== 9. Hacker News 热议与评论补充 ===
+{hn_text or "（无数据）"}
+
+=== 10. Product Hunt 今日 AI 产品补充 ===
+{ph_text or "（无数据）"}
+{("=== TechCrunch 兜底新闻 ===\n" + tc_text) if tc_text else ""}
+
+请严格按以下 JSON 格式生成今日日报（共 6 大板块）：
 
 {{
-  "headline": "用一句话概括今天 AI 世界最重要的事（15-25字，要有信息量）",
+  "headline": "一句话概括今天 AI 圈最值得记住的大事（16-28字，信息密度高、不空泛）",
 
   "top_stories": [
     {{
-      "title": "中文标题（简洁有力）",
-      "summary": "200-300字详细解读。要求：1) 发生了什么（事实）2) 为什么重要（影响）3) 对普通开发者/创业者意味着什么（行动建议）。语气像一个懂行的朋友在给你聊天，不要用官方口吻。",
-      "source": "来源",
-      "url": "链接",
-      "importance": "high/medium"
+      "title": "中文标题（简洁有力，15-26字）",
+      "summary": "180-260字深度解读。必须包含：1) 发生了什么核心事实 2) 为什么这件事重要/背后博弈 3) 对开发者或 AI 使用者意味着什么。像懂行的朋友聊天，不要官方通稿腔。",
+      "source": "真实来源名（如 AIHOT / TechCrunch、AIHOT / MiniMax 公众号等）",
+      "url": "必须使用原始数据中给出的真实链接",
+      "importance": "high 或 medium"
     }}
   ],
 
   "notable_voices": [
     {{
-      "who": "人名和身份（如 Andrej Karpathy, 前Tesla AI总监）",
-      "said": "100-150字总结他说了什么。要求：1) 核心观点是什么 2) 他为什么这么说 3) 这个观点有什么争议或启发。必须基于真实数据（HN评论或Reddit帖子），不要编造。如果数据中没有明确的大佬言论，就提取HN/Reddit中最有洞察力的匿名评论。",
-      "source_url": "来源链接"
+      "who": "真实人名与身份（如 Demis Hassabis, Google DeepMind CEO；或 Simon Willison；若取自 HN 则写 HN 用户 @xxx）",
+      "said": "100-150字总结其核心观点、背景原因以及带来的启发或争议。必须严格基于上述真实数据，绝不编造。",
+      "source_url": "原始数据中的真实链接"
     }}
   ],
 
   "papers": [
     {{
-      "title": "论文英文原标题",
-      "plain_explain": "150-200字大白话解释。要求：假设读者完全没有ML背景，用比喻和类比让他理解。结构：1) 这篇论文要解决什么问题？（一句话）2) 他们怎么做的？（核心方法，用比喻）3) 效果怎么样？（关键数字）4) 这意味着什么？（对行业的影响）",
-      "why_care": "一句话说明「这对你有什么用」或「为什么你应该关心」",
-      "url": "链接"
+      "title": "论文或研究报告标题（英文论文保留英文原标题，中文报告用中文标题）",
+      "plain_explain": "140-200字大白话解读：1) 解决什么问题 2) 核心做法（多用生活化类比）3) 关键数字或发现 4) 对行业意味着什么。",
+      "why_care": "一句话说明「这对普通开发者/AI用户为什么重要」",
+      "url": "原始数据中的真实链接"
     }}
   ],
 
   "github_picks": [
     {{
-      "name": "owner/repo",
-      "summary": "150-200字详细简介。要求包含：1) 这个项目解决什么痛点？2) 核心功能有哪些？3) 为什么最近火了？4) 适合什么样的人用？语气要像在给朋友推荐一个好工具。",
-      "stars": 数字,
-      "url": "链接",
-      "is_new": true/false,
-      "tags": ["标签1", "标签2"]
+      "name": "owner/repo（必须与 GitHub 候选列表完全一致）",
+      "summary": "130-190字推荐语：1) 解决什么具体痛点 2) 核心玩法/能力（特别突出 Agent、Skill、MCP、工作流等亮点）3) 为什么值得现在关注 4) 最适合哪类人上手。",
+      "stars": 1234,
+      "url": "https://github.com/owner/repo",
+      "is_new": true,
+      "tags": ["Agent", "Skill"]
     }}
   ],
 
   "landing_signals": [
     {{
-      "title": "标题",
-      "content": "100-150字。来自 TechCrunch/Product Hunt 的真实信息：谁做了什么产品、拿了多少融资、用了什么AI技术、解决什么问题。如果有商业模式的亮点也要提到。必须基于真实数据，不要编造。",
-      "url": "来源链接"
+      "title": "中文标题（突出具体产品/公司/商业动作）",
+      "content": "100-150字：谁做了什么 AI 产品/商业落地/降本增效实战、关键数据或商业模式亮点是什么。必须基于 AIHOT 产品/实战/行业数据或 Product Hunt 真实数据。",
+      "url": "原始数据中的真实链接"
     }}
   ],
 
   "trends": [
-    "趋势一：100-150字深度洞察。不要泛泛而谈，要有具体的数据支撑和明确的判断。",
-    "趋势二：同上",
-    "趋势三：同上"
+    "趋势一（90-140字）：结合今天的具体事件/数据给出明确判断，拒绝正确但废话的套话。",
+    "趋势二（90-140字）：同上。",
+    "趋势三（90-140字）：同上。"
   ]
 }}
 
-重要要求：
-1. 所有内容用中文，项目名/人名/论文标题保留英文
-2. notable_voices 必须基于真实数据（HN评论或Reddit帖子），不知道是谁说的就写「HN 用户 @xxx」
-3. landing_signals 必须基于 TechCrunch/Product Hunt 真实数据，没有就留空数组
-4. 每段描述的信息密度要高，读者看完日报里的描述就不需要点开原文
-5. 语气要像懂行的朋友聊天，不要像新闻稿或学术报告"""
+编排硬性要求：
+1. top_stories 选 3 条（优先从 AIHOT 实时热点榜 + AIHOT 每日要闻中挑选，覆盖不同事件，不要重复）。
+2. notable_voices 选 2-3 条（优先 AIHOT 大佬观点，其次 HN 精华评论）。
+3. papers 选 1-2 篇（优先 AIHOT 精选高影响研究/安全报告，搭配 arXiv 最前沿 Agent/LLM 论文）。
+4. github_picks 选 3-5 个（★读者最喜欢的板块！优先挑选近期新星、Skill、Agent、MCP、Claude Code/Codex 工具类仓库，尽量避免全是老生常谈的旧框架；stars 和 url 必须严格照抄候选列表）。
+5. landing_signals 选 1-2 条（优先真实产品发布、真实工作流落地、真实营收/算力/定价数据）。
+6. trends 固定 3 条。
+7. 各板块之间不要重复报道同一条事件（例如已入选「今日必知」的条目，不要再重复放进「值得读的论文」或「落地风向标」）。
+8. 所有链接必须来自输入数据，严禁虚构链接或虚构人物言论。输出纯 JSON，不要 markdown 代码块。"""
+
+    api_base = os.environ.get("LLM_API_BASE", "https://api.deepseek.com/v1").rstrip("/")
+    model_name = os.environ.get("LLM_MODEL", "deepseek-chat")
 
     try:
-        req_body = json.dumps({
-            "model": "deepseek-chat",
+        payload = {
+            "model": model_name,
             "max_tokens": 6000,
-            "temperature": 0.7,
+            "temperature": 0.6,
             "response_format": {"type": "json_object"},
             "messages": [
-                {"role": "system", "content": "你是专业 AI 行业分析师，输出纯 JSON，不要 markdown 代码块。"},
+                {"role": "system", "content": "你是专业 AI 行业分析师与技术编辑，严格输出合法 JSON 对象，不要包含 markdown 代码块标记。"},
                 {"role": "user", "content": prompt},
             ],
-        }).encode()
-
-        req = Request(
-            "https://api.deepseek.com/v1/chat/completions",
-            data=req_body,
-            headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
+        }
+        result = http_post_json(
+            f"{api_base}/chat/completions",
+            payload,
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=180,
         )
-        with urlopen(req, timeout=180) as resp:
-            result = json.loads(resp.read().decode())
-
         text = result["choices"][0]["message"]["content"].strip()
         if text.startswith("```"):
             text = text.split("\n", 1)[1] if "\n" in text else text[3:]
         if text.endswith("```"):
             text = text[:-3]
-
-        return json.loads(text.strip())
-
+        parsed = json.loads(text.strip())
+        return parsed
     except Exception as e:
-        log.warning(f"DeepSeek 调用失败: {e}")
-        return _fallback(github, hn, arxiv, reddit, techcrunch, producthunt)
+        log.warning(f"LLM 生成失败，切换兜底模板: {e}")
+        return _fallback(aihot, github, arxiv, hn, producthunt, techcrunch)
 
 
-def _fallback(github, hn, arxiv, reddit, techcrunch, producthunt):
+def _fallback(aihot, github, arxiv, hn, producthunt, techcrunch):
+    """无 LLM 或调用异常时的中文优先智能兜底（优先使用 AIHOT 自带中文标题与摘要）。"""
+    by_cat = aihot.get("by_category") or {}
+    daily = aihot.get("daily_report") or {}
+    hot_topics = aihot.get("hot_topics") or []
+
+    # 1. 今日必知
+    top_stories = []
+    seen_titles = set()
+    for it in (daily.get("highlights") or []) + (daily.get("sections_items") or []) + (by_cat.get("selected") or []):
+        title = it.get("title", "")
+        if title and title not in seen_titles:
+            seen_titles.add(title)
+            top_stories.append({
+                "title": title,
+                "summary": it.get("summary") or "来自 AIHOT 今日精选热点，点击原文查看详情。",
+                "source": f"AIHOT · {it.get('source', '')}".rstrip(" ·"),
+                "url": it.get("url") or it.get("aihot_url", ""),
+                "importance": "high" if len(top_stories) == 0 else "medium",
+            })
+        if len(top_stories) >= 3:
+            break
+    if len(top_stories) < 3:
+        for t in hot_topics:
+            if t["title"] not in seen_titles:
+                seen_titles.add(t["title"])
+                top_stories.append({
+                    "title": t["title"],
+                    "summary": f"AIHOT 实时热点榜第 {t['rank']} 名，已被 {t['source_count']} 个独立信源报道，累计 {t['signal_count']} 条讨论信号。",
+                    "source": f"AIHOT · {t['source']}",
+                    "url": t["url"] or t["aihot_url"],
+                    "importance": "high" if t["rank"] <= 2 else "medium",
+                })
+            if len(top_stories) >= 3:
+                break
+    if not top_stories:
+        for s in hn[:3]:
+            top_stories.append({
+                "title": s["title"],
+                "summary": f"Hacker News 热议话题，{s['score']} 分，{s['comments_count']} 条评论。",
+                "source": "Hacker News",
+                "url": s["url"],
+                "importance": "medium",
+            })
+
+    # 2. 大佬说了啥
+    voices = []
+    for it in by_cat.get("opinion", [])[:3]:
+        voices.append({
+            "who": it.get("source", "AI 行业观点"),
+            "said": it.get("summary") or it.get("title", ""),
+            "source_url": it.get("url") or it.get("aihot_url", ""),
+        })
+
+    # 3. 论文（跳过已在今日必知中出现的条目）
+    papers = []
+    for it in by_cat.get("paper", []):
+        if it.get("title", "") in seen_titles:
+            continue
+        papers.append({
+            "title": it.get("title", ""),
+            "plain_explain": it.get("summary") or "来自 AIHOT 精选论文与前沿研究。",
+            "why_care": it.get("reason") or "AIHOT 高分推荐，值得关注其能力边界与实践启示。",
+            "url": it.get("url") or it.get("aihot_url", ""),
+        })
+        if len(papers) >= 2:
+            break
+    if len(papers) < 2:
+        for p in arxiv[: 2 - len(papers)]:
+            papers.append({
+                "title": p["title"],
+                "plain_explain": p["summary"][:280],
+                "why_care": "arXiv 最新 AI/Agent 相关研究。",
+                "url": p["url"],
+            })
+
+    # 4. GitHub 热门 Agent / Skill 项目
+    gh_picks = [
+        {
+            "name": p["name"],
+            "summary": f"{p['description']}（语言：{p['language']}，日均 +{p['stars_per_day']} ★）",
+            "stars": p["stars"],
+            "url": p["url"],
+            "is_new": p.get("is_new", False),
+            "tags": p.get("topics", [])[:4] or ([p["language"]] if p.get("language") and p["language"] != "未知" else ["Agent", "AI"]),
+        }
+        for p in github[:5]
+    ]
+
+    # 5. 落地风向标
+    landing = []
+    for it in (by_cat.get("ai-products", []) + by_cat.get("tip", []))[:2]:
+        landing.append({
+            "title": it.get("title", ""),
+            "content": it.get("summary") or it.get("title", ""),
+            "url": it.get("url") or it.get("aihot_url", ""),
+        })
+    if len(landing) < 2:
+        for p in (producthunt + techcrunch)[: 2 - len(landing)]:
+            landing.append({
+                "title": p["title"],
+                "content": p.get("description", ""),
+                "url": p.get("url", ""),
+            })
+
+    raw_headline = (daily.get("lead") or {}).get("title") or (top_stories[0]["title"] if top_stories else "AI 生态持续高速演进")
+    headline = raw_headline[:50] + "…" if len(raw_headline) > 50 else raw_headline
     return {
-        "headline": "AI 生态持续活跃",
-        "top_stories": [{"title": s["title"], "summary": f"HN 热议，{s['score']}分，{s['comments_count']}条讨论。", "source": "HN", "url": s["url"], "importance": "medium"} for s in hn[:3]],
-        "notable_voices": [],
-        "papers": [{"title": p["title"], "plain_explain": p["summary"][:300], "why_care": "值得关注的最新研究。", "url": p["url"]} for p in arxiv[:2]],
-        "github_picks": [{"name": p["name"], "summary": p["description"], "stars": p["stars"], "url": p["url"], "is_new": p.get("is_new", False), "tags": p.get("topics", [])[:4]} for p in github],
-        "landing_signals": [{"title": a["title"], "content": a["description"], "url": a["url"]} for a in techcrunch[:2]],
-        "trends": ["Agent/Skill 生态持续扩展。", "多模态和推理能力是竞争焦点。", "AI 落地应用场景不断拓宽。"],
+        "headline": headline[:32],
+        "top_stories": top_stories,
+        "notable_voices": voices,
+        "papers": papers,
+        "github_picks": gh_picks,
+        "landing_signals": landing,
+        "trends": [
+            "头部模型厂商在智能体自主编排与推理能力上持续突破，长程任务成为竞争焦点。",
+            "开源 Agent / Skill / MCP 工具链快速普及，个人开发者构建自动化工作流门槛大幅下降。",
+            "AI 基础设施、安全治理与商业化成本效率正成为行业关注的新核心。",
+        ],
     }
 
 
 # ---------------------------------------------------------------------------
-# 网页渲染（优化版，信息密度更高）
+# 网页渲染（完整 6 大板块卡片页 + 暗色模式 + AIHOT 溯源）
 # ---------------------------------------------------------------------------
 
-def render_webpage(content):
+def render_webpage(content, archive_dates=None):
     now = datetime.now(CN_TZ)
     date_str = now.strftime("%Y年%m月%d日")
     weekdays = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]
@@ -577,63 +902,92 @@ def render_webpage(content):
     trends = content.get("trends", [])
 
     def card(inner, url=None, extra_class=""):
-        tag = "a" if url else "div"
-        href = f' href="{html_escape(url)}" target="_blank"' if url else ""
+        safe_url = url if isinstance(url, str) and url.startswith(("http://", "https://")) else ""
+        tag = "a" if safe_url else "div"
+        href = f' href="{html_escape(safe_url)}" target="_blank" rel="noopener noreferrer"' if safe_url else ""
         return f'<{tag}{href} class="card {extra_class}">{inner}</{tag}>'
 
-    # 今日必知
+    # 1. 今日必知
     stories_html = ""
     for s in top_stories[:3]:
         imp = "imp-high" if s.get("importance") == "high" else "imp-med"
         imp_label = "重要" if s.get("importance") == "high" else "关注"
-        stories_html += card(f'''
-          <div class="ch"><span class="ct">{html_escape(s.get("title",""))}</span><span class="badge {imp}">{imp_label}</span></div>
-          <p class="cd">{html_escape(s.get("summary",""))}</p>
-          <span class="cs">来源：{html_escape(s.get("source",""))} · <span class="link-hint">点击查看原文 →</span></span>
-        ''', s.get("url"))
+        stories_html += card(
+            f'''
+          <div class="ch"><span class="ct">{html_escape(s.get("title", ""))}</span><span class="badge {imp}">{imp_label}</span></div>
+          <p class="cd">{html_escape(s.get("summary", ""))}</p>
+          <span class="cs">来源：{html_escape(s.get("source", ""))} · <span class="link-hint">点击查看原文 →</span></span>
+        ''',
+            s.get("url"),
+        )
 
-    # 大佬说了啥
+    # 2. 大佬说了啥
     voices_html = ""
     for v in voices[:3]:
-        voices_html += card(f'''
-          <div class="voice-who">{html_escape(v.get("who",""))}</div>
-          <p class="cd">{html_escape(v.get("said",""))}</p>
-        ''', v.get("source_url"))
+        voices_html += card(
+            f'''
+          <div class="voice-who">{html_escape(v.get("who", ""))}</div>
+          <p class="cd">{html_escape(v.get("said", ""))}</p>
+          <span class="cs"><span class="link-hint">查看原帖/出处 →</span></span>
+        ''',
+            v.get("source_url"),
+        )
 
-    # 论文
+    # 3. 值得读的论文
     papers_html = ""
     for p in papers[:3]:
-        papers_html += card(f'''
-          <div class="paper-title">{html_escape(p.get("title",""))}</div>
-          <p class="cd">{html_escape(p.get("plain_explain",""))}</p>
-          <div class="paper-why">{html_escape(p.get("why_care",""))}</div>
-        ''', p.get("url"))
+        papers_html += card(
+            f'''
+          <div class="paper-title">{html_escape(p.get("title", ""))}</div>
+          <p class="cd">{html_escape(p.get("plain_explain", ""))}</p>
+          <div class="paper-why">💡 {html_escape(p.get("why_care", ""))}</div>
+        ''',
+            p.get("url"),
+        )
 
-    # GitHub 项目
+    # 4. 热门开源项目（GitHub Agent / Skill / MCP / 工具）
     github_html = ""
     for g in gh_picks[:5]:
-        badge = '<span class="badge imp-new">新项目</span>' if g.get("is_new") else ""
-        stars = f"{g.get('stars',0):,}"
-        tags = "".join(f'<span class="tag">{html_escape(t)}</span>' for t in g.get("tags", [])[:4])
-        github_html += card(f'''
-          <div class="ch"><span class="ct">{html_escape(g.get("name",""))}</span>{badge}</div>
-          <p class="cd">{html_escape(g.get("summary",""))}</p>
-          <div class="cm"><span>★ {stars}</span></div>
+        badge = '<span class="badge imp-new">近期新星</span>' if g.get("is_new") else ""
+        try:
+            stars = f"{int(g.get('stars', 0)):,}"
+        except (ValueError, TypeError):
+            stars = str(g.get("stars", 0))
+        tags = "".join(f'<span class="tag">{html_escape(str(t))}</span>' for t in (g.get("tags") or [])[:4])
+        github_html += card(
+            f'''
+          <div class="ch"><span class="ct">{html_escape(g.get("name", ""))}</span>{badge}</div>
+          <p class="cd">{html_escape(g.get("summary", ""))}</p>
+          <div class="cm"><span>★ {stars}</span><span class="link-hint">GitHub →</span></div>
           <div class="tags">{tags}</div>
-        ''', g.get("url"))
+        ''',
+            g.get("url"),
+        )
 
-    # 落地风向标
+    # 5. 落地风向标
     landing_html = ""
     for l in landing[:3]:
-        landing_html += card(f'''
-          <div class="ct">{html_escape(l.get("title",""))}</div>
-          <p class="cd">{html_escape(l.get("content",""))}</p>
-        ''', l.get("url"), "landing-card")
+        landing_html += card(
+            f'''
+          <div class="ct">{html_escape(l.get("title", ""))}</div>
+          <p class="cd">{html_escape(l.get("content", ""))}</p>
+        ''',
+            l.get("url"),
+            "landing-card",
+        )
 
-    # 趋势
+    # 6. 趋势洞察
     trends_html = ""
     for i, t in enumerate(trends[:3]):
-        trends_html += f'<div class="trend-item"><span class="trend-num">{i+1}</span><p>{html_escape(t)}</p></div>'
+        trends_html += f'<div class="trend-item"><span class="trend-num">{i + 1}</span><p>{html_escape(str(t))}</p></div>'
+
+    archive_html = ""
+    if archive_dates:
+        links = " · ".join(
+            f'<a href="{html_escape(d)}.html" class="arch-link">{html_escape(d)}</a>'
+            for d in archive_dates[:7]
+        )
+        archive_html = f'<div class="archive">往期归档：{links}</div>'
 
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -644,72 +998,84 @@ def render_webpage(content):
 <style>
 *{{box-sizing:border-box;margin:0;padding:0}}
 body{{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans SC','PingFang SC','Hiragino Sans GB',sans-serif;background:#fafaf9;color:#1c1917;line-height:1.6;-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%}}
-.container{{max-width:640px;margin:0 auto;padding:12px 16px}}
+.container{{max-width:660px;margin:0 auto;padding:12px 16px 28px}}
 .header{{padding:16px 0 12px}}
-.date{{font-size:11px;color:#a8a29e;letter-spacing:.5px}}
-h1{{font-size:20px;font-weight:600;margin:2px 0}}
-.headline{{font-size:14px;padding:8px 12px;background:#fef3c7;border-radius:8px;color:#92400e;font-weight:500;margin:8px 0 0}}
-.section{{margin:20px 0 0}}
-.st{{font-size:15px;font-weight:600;margin:0 0 8px;display:flex;align-items:center;gap:6px}}
+.date{{font-size:12px;color:#78716c;letter-spacing:.4px;display:flex;justify-content:space-between;align-items:center}}
+.pill{{font-size:10px;background:#eef2ff;color:#4338ca;padding:2px 8px;border-radius:999px;font-weight:600}}
+h1{{font-size:22px;font-weight:700;margin:4px 0}}
+.headline{{font-size:14px;padding:10px 12px;background:#fef3c7;border-radius:8px;color:#92400e;font-weight:500;margin:8px 0 0}}
+.section{{margin:22px 0 0}}
+.st{{font-size:15px;font-weight:600;margin:0 0 10px;display:flex;align-items:center;gap:6px}}
 .si{{width:22px;height:22px;border-radius:5px;display:flex;align-items:center;justify-content:center;font-size:12px;color:#fff;flex-shrink:0}}
-.card{{display:block;background:#fff;border:1px solid #e7e5e4;border-radius:10px;padding:12px 14px;margin:0 0 8px;text-decoration:none;color:inherit;transition:border-color .15s}}
+.card{{display:block;background:#fff;border:1px solid #e7e5e4;border-radius:10px;padding:12px 14px;margin:0 0 10px;text-decoration:none;color:inherit;transition:border-color .15s,transform .15s}}
 .card:hover{{border-color:#a8a29e}}
 .ch{{display:flex;justify-content:space-between;align-items:flex-start;gap:6px}}
-.ct{{font-size:14px;font-weight:600;color:#1c1917;line-height:1.4}}
-.badge{{font-size:10px;padding:2px 6px;border-radius:4px;white-space:nowrap;font-weight:500;flex-shrink:0}}
+.ct{{font-size:14px;font-weight:600;color:#1c1917;line-height:1.45}}
+.badge{{font-size:10px;padding:2px 6px;border-radius:4px;white-space:nowrap;font-weight:600;flex-shrink:0}}
 .imp-high{{background:#fee2e2;color:#dc2626}}
 .imp-med{{background:#fef3c7;color:#d97706}}
 .imp-new{{background:#dcfce7;color:#166534}}
 .cd{{font-size:13px;color:#44403c;margin:6px 0;line-height:1.7}}
 .cs{{font-size:11px;color:#a8a29e}}
 .link-hint{{color:#2563eb}}
-.cm{{display:flex;gap:12px;font-size:12px;color:#a8a29e;margin:6px 0 0}}
+.cm{{display:flex;justify-content:space-between;font-size:12px;color:#78716c;margin:6px 0 0}}
 .voice-who{{font-size:13px;font-weight:600;color:#7c3aed}}
-.paper-title{{font-size:12px;font-weight:500;color:#78716c;line-height:1.4}}
-.paper-why{{font-size:12px;color:#0369a1;background:#e0f2fe;padding:5px 8px;border-radius:5px;margin:6px 0 0;line-height:1.5}}
-.tags{{display:flex;flex-wrap:wrap;gap:3px;margin:6px 0 0}}
-.tag{{font-size:10px;padding:1px 6px;border-radius:4px;background:#f5f5f4;color:#78716c}}
+.paper-title{{font-size:13px;font-weight:600;color:#0f172a;line-height:1.45}}
+.paper-why{{font-size:12px;color:#0369a1;background:#e0f2fe;padding:6px 8px;border-radius:6px;margin:6px 0 0;line-height:1.5}}
+.tags{{display:flex;flex-wrap:wrap;gap:4px;margin:6px 0 0}}
+.tag{{font-size:10px;padding:2px 6px;border-radius:4px;background:#f5f5f4;color:#57534e}}
 .landing-card{{background:#fffbeb;border-color:#fde68a}}
 .trend-item{{display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-bottom:1px solid #f5f5f4}}
 .trend-item:last-child{{border-bottom:none}}
-.trend-num{{width:22px;height:22px;border-radius:50%;background:#e7e5e4;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:600;color:#78716c;flex-shrink:0}}
-.trend-item p{{font-size:13px;color:#44403c;line-height:1.6}}
-.footer{{text-align:center;padding:20px 0;font-size:11px;color:#a8a29e;line-height:1.8}}
+.trend-num{{width:22px;height:22px;border-radius:50%;background:#e7e5e4;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:600;color:#57534e;flex-shrink:0}}
+.trend-item p{{font-size:13px;color:#44403c;line-height:1.65}}
+.archive{{margin:20px 0 0;padding:10px 12px;background:#f5f5f4;border-radius:8px;font-size:11px;color:#78716c;line-height:1.8}}
+.arch-link{{color:#44403c;text-decoration:none}}
+.arch-link:hover{{text-decoration:underline}}
+.footer{{text-align:center;padding:20px 0 8px;font-size:11px;color:#a8a29e;line-height:1.8}}
+.footer a{{color:#78716c;text-decoration:none}}
+.footer a:hover{{text-decoration:underline}}
 @media(prefers-color-scheme:dark){{
 body{{background:#1c1917;color:#e7e5e4}}
+.pill{{background:#312e81;color:#c7d2fe}}
 .card{{background:#292524;border-color:#44403c}}
 .card:hover{{border-color:#78716c}}
-.ct{{color:#e7e5e4}}
-.cd{{color:#a8a29e}}
+.ct,.paper-title{{color:#f5f5f4}}
+.cd{{color:#d6d3d1}}
 .headline{{background:#451a03;color:#fbbf24}}
-.landing-card{{background:#451a03;border-color:#92400e}}
-.tag{{background:#292524;color:#a8a29e}}
-.trend-num{{background:#44403c;color:#a8a29e}}
+.landing-card{{background:#422006;border-color:#92400e}}
+.tag{{background:#1c1917;color:#a8a29e}}
+.trend-num{{background:#44403c;color:#d6d3d1}}
 .trend-item{{border-color:#292524}}
+.trend-item p{{color:#d6d3d1}}
 .paper-why{{background:#0c4a6e;color:#7dd3fc}}
-.paper-title{{color:#a8a29e}}
 .voice-who{{color:#a78bfa}}
+.archive{{background:#292524;color:#a8a29e}}
+.arch-link{{color:#d6d3d1}}
+.link-hint{{color:#60a5fa}}
 }}
 </style>
 </head>
 <body>
 <div class="container">
   <div class="header">
-    <div class="date">{date_str} · {weekday}</div>
+    <div class="date"><span>{date_str} · {weekday}</span><span class="pill">AIHOT 融合增强版</span></div>
     <h1>AI 日报</h1>
-    <div class="headline">{headline}</div>
+    <div class="headline">💡 {headline}</div>
   </div>
 
   {"<div class='section'><div class='st'><span class='si' style='background:#dc2626'>!</span>今日必知</div>" + stories_html + "</div>" if stories_html else ""}
   {"<div class='section'><div class='st'><span class='si' style='background:#7c3aed'>&#x1f4ac;</span>大佬说了啥</div>" + voices_html + "</div>" if voices_html else ""}
   {"<div class='section'><div class='st'><span class='si' style='background:#0369a1'>&#x1f4c4;</span>值得读的论文</div>" + papers_html + "</div>" if papers_html else ""}
-  {"<div class='section'><div class='st'><span class='si' style='background:#059669'>&#x2605;</span>热门开源项目</div>" + github_html + "</div>" if github_html else ""}
+  {"<div class='section'><div class='st'><span class='si' style='background:#059669'>&#x2605;</span>热门开源项目（Agent / Skill / 工具）</div>" + github_html + "</div>" if github_html else ""}
   {"<div class='section'><div class='st'><span class='si' style='background:#d97706'>&#x1f4e1;</span>落地风向标</div>" + landing_html + "</div>" if landing_html else ""}
-  {"<div class='section'><div class='st'><span class='si' style='background:#78716c'>&#x2192;</span>趋势洞察</div>" + trends_html + "</div>" if trends_html else ""}
+  {"<div class='section'><div class='st'><span class='si' style='background:#57534e'>&#x2192;</span>趋势洞察</div>" + trends_html + "</div>" if trends_html else ""}
+
+  {archive_html}
 
   <div class="footer">
-    AI 日报 · GitHub / HN / arXiv / Reddit / TechCrunch / Product Hunt<br>
-    由 DeepSeek + GitHub Actions 自动生成
+    数据来源：<a href="https://aihot.news" target="_blank" rel="noopener noreferrer">AIHOT (aihot.news)</a> / GitHub / arXiv / HN / Product Hunt<br>
+    由 DeepSeek + GitHub Actions 自动生成并推送至飞书
   </div>
 </div>
 </body>
@@ -717,56 +1083,227 @@ body{{background:#1c1917;color:#e7e5e4}}
 
 
 # ---------------------------------------------------------------------------
-# 企业微信推送（优化版）
+# 飞书机器人推送（支持 1. 群自定义机器人 Webhook + 可选加签  2. 自建应用机器人）
 # ---------------------------------------------------------------------------
 
-def send_wecom(content, page_url, webhook_url):
+def _esc_md(text):
+    """转义飞书 lark_md 中容易破坏链接/排版的字符。"""
+    return str(text or "").replace("\r", " ").replace("\n", " ").strip()
+
+
+def build_feishu_card(content, page_url=""):
     now = datetime.now(CN_TZ)
     date_str = now.strftime("%m月%d日")
-    headline = content.get("headline", "")
+    weekdays = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+    weekday = weekdays[now.weekday()]
+    headline = _esc_md(content.get("headline", "今日 AI 精选热点速递"))
 
-    lines = [f"## AI 日报 · {date_str}", ""]
-    if headline:
-        lines.append(f"> {headline}")
-        lines.append("")
+    elements = [
+        {
+            "tag": "div",
+            "text": {
+                "tag": "lark_md",
+                "content": f"💡 **今日头条**：{headline}",
+            },
+        },
+        {"tag": "hr"},
+    ]
 
-    lines.append("**今日必知：**")
-    for s in content.get("top_stories", [])[:3]:
-        imp = "🔴" if s.get("importance") == "high" else "🟡"
-        lines.append(f"{imp} **{s.get('title','')}**")
-        summary = s.get('summary', '')
-        if len(summary) > 80:
-            summary = summary[:80] + "..."
-        lines.append(f"   {summary}")
-    lines.append("")
+    # 板块 1：今日必知
+    stories = content.get("top_stories", [])[:3]
+    if stories:
+        lines = ["🔥 **今日必知**"]
+        for s in stories:
+            imp = "🔴" if s.get("importance") == "high" else "🟡"
+            title = _esc_md(s.get("title", ""))
+            url = s.get("url", "")
+            title_md = f"[{title}]({url})" if url.startswith(("http://", "https://")) else f"**{title}**"
+            summary = _esc_md(s.get("summary", ""))
+            if len(summary) > 95:
+                summary = summary[:95] + "…"
+            lines.append(f"{imp} **{title_md}**\n{summary}")
+        elements.append({"tag": "div", "text": {"tag": "lark_md", "content": "\n\n".join(lines)}})
+        elements.append({"tag": "hr"})
 
-    gh = content.get("github_picks", [])
-    if gh:
-        lines.append("**热门项目：**")
-        for g in gh[:3]:
-            stars = f"{g.get('stars',0):,}"
-            lines.append(f"⭐ **{g.get('name','')}** ({stars} star)")
-        lines.append("")
+    # 板块 2：热门开源项目（Agent / Skill / 工具，重点在飞书卡片中完整展示）
+    gh_picks = content.get("github_picks", [])[:5]
+    if gh_picks:
+        lines = ["⭐ **热门 Skill / Agent 开源项目**"]
+        for g in gh_picks:
+            name = _esc_md(g.get("name", ""))
+            url = g.get("url", "")
+            try:
+                stars = f"{int(g.get('stars', 0)):,}"
+            except (ValueError, TypeError):
+                stars = str(g.get("stars", 0))
+            new_tag = " `新星`" if g.get("is_new") else ""
+            summary = _esc_md(g.get("summary", ""))
+            if len(summary) > 68:
+                summary = summary[:68] + "…"
+            name_md = f"[{name}]({url})" if url.startswith(("http://", "https://")) else name
+            lines.append(f"• **{name_md}**（★ {stars}）{new_tag}：{summary}")
+        elements.append({"tag": "div", "text": {"tag": "lark_md", "content": "\n".join(lines)}})
+        elements.append({"tag": "hr"})
 
-    if page_url:
-        lines.append(f"[👉 查看完整日报（含论文解读、大佬观点、落地信号）]({page_url})")
+    # 板块 3：大佬观点 / 论文 / 落地风向标 速览
+    highlights = []
+    voices = content.get("notable_voices", [])
+    if voices:
+        v = voices[0]
+        said = _esc_md(v.get("said", ""))
+        if len(said) > 65:
+            said = said[:65] + "…"
+        highlights.append(f"💬 **大佬观点**：{_esc_md(v.get('who', ''))} —— {said}")
 
-    payload = json.dumps({"msgtype": "markdown", "markdown": {"content": "\n".join(lines)}}).encode()
+    papers = content.get("papers", [])
+    if papers:
+        p = papers[0]
+        why = _esc_md(p.get("why_care", "") or p.get("plain_explain", ""))
+        if len(why) > 65:
+            why = why[:65] + "…"
+        highlights.append(f"📄 **值得读的论文**：{_esc_md(p.get('title', ''))} —— {why}")
 
+    landing = content.get("landing_signals", [])
+    if landing:
+        l = landing[0]
+        highlights.append(f"📡 **落地风向标**：{_esc_md(l.get('title', ''))}")
+
+    if highlights:
+        elements.append({"tag": "div", "text": {"tag": "lark_md", "content": "\n".join(highlights)}})
+
+    # 操作按钮
+    actions = []
+    if page_url and page_url.startswith(("http://", "https://")):
+        actions.append({
+            "tag": "button",
+            "text": {"tag": "plain_text", "content": "📖 查看完整网页日报（6大板块）"},
+            "type": "primary",
+            "url": page_url,
+        })
+    actions.append({
+        "tag": "button",
+        "text": {"tag": "plain_text", "content": "🌐 打开 AIHOT 原站"},
+        "type": "default",
+        "url": AIHOT_BASE_URL,
+    })
+    elements.append({"tag": "action", "actions": actions})
+
+    elements.append({
+        "tag": "note",
+        "elements": [
+            {
+                "tag": "plain_text",
+                "content": "数据融合：AIHOT (aihot.news) + GitHub + arXiv + HN + Product Hunt",
+            }
+        ],
+    })
+
+    return {
+        "config": {"wide_screen_mode": True, "enable_forward": True},
+        "header": {
+            "template": "indigo",
+            "title": {
+                "tag": "plain_text",
+                "content": f"🤖 AI 日报 · {date_str} ({weekday})",
+            },
+        },
+        "elements": elements,
+    }
+
+
+def _feishu_webhook_sign(timestamp, secret):
+    string_to_sign = f"{timestamp}\n{secret}"
+    hmac_code = hmac.new(string_to_sign.encode("utf-8"), digestmod=hashlib.sha256).digest()
+    return base64.b64encode(hmac_code).decode("utf-8")
+
+
+def send_feishu_webhook(card, webhook_url, webhook_secret=None):
+    payload = {"msg_type": "interactive", "card": card}
+    if webhook_secret:
+        ts = str(int(time.time()))
+        payload["timestamp"] = ts
+        payload["sign"] = _feishu_webhook_sign(ts, webhook_secret)
     try:
-        req = Request(webhook_url, data=payload, headers={"Content-Type": "application/json"})
-        with urlopen(req, timeout=15) as resp:
-            result = json.loads(resp.read().decode())
-            if result.get("errcode") == 0:
-                log.info("企业微信推送成功")
-            else:
-                log.warning(f"企业微信错误: {result}")
+        result = http_post_json(webhook_url, payload, timeout=15)
+        if result.get("code") == 0 or result.get("StatusCode") == 0:
+            log.info("飞书 Webhook 卡片推送成功")
+            return True
+        log.warning(f"飞书 Webhook 返回异常: {result}")
     except Exception as e:
-        log.warning(f"企业微信失败: {e}")
+        log.warning(f"飞书 Webhook 推送失败: {e}")
+    return False
+
+
+def _guess_receive_id_type(receive_id, configured_type=None):
+    if configured_type:
+        return configured_type.strip()
+    if receive_id.startswith("oc_"):
+        return "chat_id"
+    if receive_id.startswith("ou_"):
+        return "open_id"
+    if receive_id.startswith("on_"):
+        return "union_id"
+    if "@" in receive_id:
+        return "email"
+    return "user_id"
+
+
+def send_feishu_app(card, app_id, app_secret, receive_id, receive_id_type=None):
+    try:
+        token_resp = http_post_json(
+            "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal",
+            {"app_id": app_id, "app_secret": app_secret},
+            timeout=15,
+        )
+        token = token_resp.get("tenant_access_token")
+        if not token:
+            log.warning(f"获取飞书 tenant_access_token 失败: {token_resp}")
+            return False
+
+        id_type = _guess_receive_id_type(receive_id, receive_id_type)
+        msg_url = f"https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type={quote(id_type)}"
+        resp = http_post_json(
+            msg_url,
+            {
+                "receive_id": receive_id,
+                "msg_type": "interactive",
+                "content": json.dumps(card, ensure_ascii=False),
+            },
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=15,
+        )
+        if resp.get("code") == 0:
+            log.info(f"飞书自建应用机器人推送成功 ({id_type})")
+            return True
+        log.warning(f"飞书自建应用机器人返回异常: {resp}")
+    except Exception as e:
+        log.warning(f"飞书自建应用机器人推送失败: {e}")
+    return False
+
+
+def send_feishu(content, page_url):
+    webhook_url = os.environ.get("FEISHU_WEBHOOK_URL", "").strip()
+    webhook_secret = os.environ.get("FEISHU_WEBHOOK_SECRET", "").strip()
+    app_id = os.environ.get("FEISHU_APP_ID", "").strip()
+    app_secret = os.environ.get("FEISHU_APP_SECRET", "").strip()
+    receive_id = os.environ.get("FEISHU_RECEIVE_ID", "").strip()
+    receive_id_type = os.environ.get("FEISHU_RECEIVE_ID_TYPE", "").strip()
+
+    if not webhook_url and not (app_id and app_secret and receive_id):
+        log.info("未配置飞书机器人（FEISHU_WEBHOOK_URL 或 FEISHU_APP_ID/SECRET/RECEIVE_ID），跳过飞书推送")
+        return False
+
+    card = build_feishu_card(content, page_url)
+    sent = False
+    if webhook_url:
+        sent = send_feishu_webhook(card, webhook_url, webhook_secret or None) or sent
+    if app_id and app_secret and receive_id:
+        sent = send_feishu_app(card, app_id, app_secret, receive_id, receive_id_type or None) or sent
+    return sent
 
 
 # ---------------------------------------------------------------------------
-# 邮件（优化版，更多摘要内容）
+# 邮件备份（可选渠道）
 # ---------------------------------------------------------------------------
 
 def send_email(content, page_url):
@@ -776,7 +1313,7 @@ def send_email(content, page_url):
     to_email = os.environ.get("TO_EMAIL")
 
     if not all([smtp_server, smtp_user, smtp_pass, to_email]):
-        log.info("邮件配置不完整，跳过")
+        log.info("邮件配置不完整，跳过邮件备份")
         return
 
     smtp_port = int(os.environ.get("SMTP_PORT", "587"))
@@ -787,18 +1324,30 @@ def send_email(content, page_url):
     stories_li = ""
     for s in content.get("top_stories", [])[:3]:
         summary_short = s.get("summary", "")[:120] + "..."
-        stories_li += f'<li style="margin:8px 0"><a href="{s.get("url","#")}" style="color:#1d4ed8;text-decoration:none;font-weight:500">{html_escape(s.get("title",""))}</a><br><span style="font-size:13px;color:#78716c">{html_escape(summary_short)}</span></li>'
+        url = s.get("url") or "#"
+        stories_li += (
+            f'<li style="margin:8px 0">'
+            f'<a href="{html_escape(url)}" style="color:#1d4ed8;text-decoration:none;font-weight:500">{html_escape(s.get("title", ""))}</a>'
+            f'<br><span style="font-size:13px;color:#78716c">{html_escape(summary_short)}</span></li>'
+        )
 
     gh_li = ""
-    for g in content.get("github_picks", [])[:3]:
-        gh_li += f'<li style="margin:6px 0"><strong>{html_escape(g.get("name",""))}</strong> (★{g.get("stars",0):,})<br><span style="font-size:13px;color:#78716c">{html_escape(g.get("summary","")[:80])}...</span></li>'
+    for g in content.get("github_picks", [])[:5]:
+        try:
+            stars = f"{int(g.get('stars', 0)):,}"
+        except (ValueError, TypeError):
+            stars = str(g.get("stars", 0))
+        gh_li += (
+            f'<li style="margin:6px 0"><strong>{html_escape(g.get("name", ""))}</strong> (★{stars})'
+            f'<br><span style="font-size:13px;color:#78716c">{html_escape(g.get("summary", "")[:90])}...</span></li>'
+        )
 
     email_html = f"""<!DOCTYPE html><html><head><meta charset="UTF-8"></head>
 <body style="margin:0;padding:0;background:#fafaf9;font-family:-apple-system,sans-serif">
 <table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:20px 16px">
 <table width="100%" style="max-width:560px">
 <tr><td style="padding:0 0 12px">
-  <p style="font-size:11px;color:#a8a29e;margin:0">{date_str}</p>
+  <p style="font-size:11px;color:#a8a29e;margin:0">{date_str} · AIHOT 融合增强版</p>
   <h1 style="font-size:18px;margin:2px 0">AI 日报</h1>
   <p style="font-size:13px;color:#92400e;background:#fef3c7;padding:6px 10px;border-radius:6px;margin:6px 0">{html_escape(headline)}</p>
 </td></tr>
@@ -806,13 +1355,13 @@ def send_email(content, page_url):
   <h2 style="font-size:14px;margin:0 0 6px">今日必知</h2>
   <ul style="padding:0 0 0 16px;margin:0;font-size:13px">{stories_li}</ul>
 </td></tr>
-{"<tr><td style='padding:12px 0 0'><h2 style='font-size:14px;margin:0 0 6px'>热门项目</h2><ul style='padding:0 0 0 16px;margin:0;font-size:13px'>" + gh_li + "</ul></td></tr>" if gh_li else ""}
+{"<tr><td style='padding:12px 0 0'><h2 style='font-size:14px;margin:0 0 6px'>热门 Skill / Agent 开源项目</h2><ul style='padding:0 0 0 16px;margin:0;font-size:13px'>" + gh_li + "</ul></td></tr>" if gh_li else ""}
 <tr><td style="padding:16px 0">
-  <a href="{page_url}" style="display:inline-block;background:#1c1917;color:#fff;padding:8px 20px;border-radius:6px;text-decoration:none;font-size:13px;font-weight:500">查看完整日报 →</a>
-  <p style="font-size:11px;color:#a8a29e;margin:6px 0 0">含论文解读、大佬观点、落地信号等</p>
+  <a href="{html_escape(page_url)}" style="display:inline-block;background:#1c1917;color:#fff;padding:8px 20px;border-radius:6px;text-decoration:none;font-size:13px;font-weight:500">查看完整日报 →</a>
+  <p style="font-size:11px;color:#a8a29e;margin:6px 0 0">含大佬观点、论文解读、落地风向标与趋势洞察</p>
 </td></tr>
 <tr><td style="padding:12px 0 0;border-top:1px solid #e7e5e4">
-  <p style="font-size:11px;color:#a8a29e;text-align:center">AI 日报 · DeepSeek + GitHub Actions</p>
+  <p style="font-size:11px;color:#a8a29e;text-align:center">AI 日报 · AIHOT + GitHub + DeepSeek + GitHub Actions</p>
 </td></tr>
 </table>
 </td></tr></table>
@@ -830,7 +1379,7 @@ def send_email(content, page_url):
             server.starttls()
             server.login(smtp_user, smtp_pass)
             server.sendmail(smtp_user, to_email, msg.as_string())
-        log.info(f"邮件已发送至 {to_email}")
+        log.info(f"邮件备份已发送至 {to_email}")
     except Exception as e:
         log.warning(f"邮件发送失败: {e}")
 
@@ -839,66 +1388,96 @@ def send_email(content, page_url):
 # 主流程
 # ---------------------------------------------------------------------------
 
+def list_recent_archives(docs_dir, current_date_slug):
+    dates = []
+    if docs_dir.exists():
+        for p in sorted(docs_dir.glob("20*.html"), reverse=True):
+            if p.stem != current_date_slug:
+                dates.append(p.stem)
+    return dates[:7]
+
+
 def main():
+    parser = argparse.ArgumentParser(description="AI 日报 v4（AIHOT 融合增强版 + 飞书推送）")
+    parser.add_argument("--dry-run", action="store_true", help="仅采集数据并渲染网页/卡片预览，不发送飞书与邮件")
+    parser.add_argument("--output-dir", default="docs", help="输出网页目录（默认 docs）")
+    args = parser.parse_args()
+
     log.info("=" * 60)
-    log.info("AI 日报 v3 —— 开始生成")
+    log.info("AI 日报 v4（AIHOT 融合增强版）—— 开始生成")
     log.info("=" * 60)
 
     gh_token = os.environ.get("GITHUB_TOKEN")
     deepseek_key = os.environ.get("DEEPSEEK_API_KEY")
-    wecom_webhook = os.environ.get("WECOM_WEBHOOK_URL")
-    pages_url = os.environ.get("PAGES_URL", "")
+    pages_url = os.environ.get("PAGES_URL", "").strip()
 
-    # 采集数据
-    log.info("📡 GitHub ...")
-    github = fetch_github(gh_token)
-    log.info(f"   {len(github)} 个项目")
+    # 1. 采集 AIHOT
+    log.info("📡 AIHOT (aihot.news) ...")
+    aihot = fetch_aihot()
+    log.info(
+        f"   热点榜 {len(aihot['hot_topics'])} 条 | 24h 动态 {aihot['all_items_count']} 条"
+        f" | 提及 GitHub 仓库 {len(aihot['mentioned_github_repos'])} 个"
+    )
 
-    log.info("📡 Hacker News（含评论）...")
-    hn = fetch_hn()
-    log.info(f"   {len(hn)} 条话题")
+    # 2. 采集 GitHub 热门 Agent / Skill / MCP 项目（重点保留并增强）
+    log.info("📡 GitHub（Agent / Skill / MCP 开源项目）...")
+    github = fetch_github(gh_token, extra_repos=aihot.get("mentioned_github_repos"))
+    log.info(f"   {len(github)} 个候选项目")
 
-    log.info("📡 arXiv ...")
+    # 3. 采集 arXiv 论文补充
+    log.info("📡 arXiv 论文补充 ...")
     arxiv = fetch_arxiv()
     log.info(f"   {len(arxiv)} 篇论文")
 
-    log.info("📡 Reddit ...")
-    reddit = fetch_reddit()
-    log.info(f"   {len(reddit)} 条帖子")
+    # 4. 采集 Hacker News 讨论补充
+    log.info("📡 Hacker News 讨论补充 ...")
+    hn = fetch_hn()
+    log.info(f"   {len(hn)} 条话题")
 
-    log.info("📡 TechCrunch ...")
-    techcrunch = fetch_techcrunch()
-    log.info(f"   {len(techcrunch)} 条新闻")
-
-    log.info("📡 Product Hunt ...")
+    # 5. 采集 Product Hunt 产品补充
+    log.info("📡 Product Hunt 补充 ...")
     producthunt = fetch_producthunt()
-    log.info(f"   {len(producthunt)} 个产品")
+    log.info(f"   {len(producthunt)} 个 AI 产品")
 
-    # 生成内容
-    log.info("🤖 DeepSeek 生成日报 ...")
-    content = generate_content(github, hn, arxiv, reddit, techcrunch, producthunt, deepseek_key)
+    # 6. 仅当 AIHOT 不可用时启用 TechCrunch 兜底
+    techcrunch = []
+    if not aihot.get("ok"):
+        log.info("📡 AIHOT 暂不可用，启用 TechCrunch 兜底 ...")
+        techcrunch = fetch_techcrunch_fallback()
+        log.info(f"   {len(techcrunch)} 条新闻")
 
-    # 渲染网页
+    # 7. 生成日报内容
+    log.info("🤖 DeepSeek 生成融合日报 ...")
+    content = generate_content(aihot, github, arxiv, hn, producthunt, techcrunch, deepseek_key)
+
+    # 8. 渲染网页
     log.info("🎨 渲染网页 ...")
-    html = render_webpage(content)
-
     now = datetime.now(CN_TZ)
     date_slug = now.strftime("%Y-%m-%d")
-    docs = Path("docs")
-    docs.mkdir(exist_ok=True)
+    docs = Path(args.output_dir)
+    docs.mkdir(parents=True, exist_ok=True)
+    archive_dates = list_recent_archives(docs, date_slug)
+    html = render_webpage(content, archive_dates=archive_dates)
 
     (docs / f"{date_slug}.html").write_text(html, encoding="utf-8")
     (docs / "index.html").write_text(html, encoding="utf-8")
 
     page_url = f"{pages_url.rstrip('/')}/{date_slug}.html" if pages_url else ""
 
-    # 推送
-    if wecom_webhook:
-        log.info("📱 企业微信 ...")
-        send_wecom(content, page_url, wecom_webhook)
+    if args.dry_run:
+        card_preview = build_feishu_card(content, page_url or "https://example.github.io/agent-daily-report")
+        log.info("🧪 Dry-run 模式：跳过飞书与邮件推送")
+        log.info(f"   标题: {content.get('headline', '')}")
+        log.info(f"   今日必知: {len(content.get('top_stories', []))} 条 | 大佬观点: {len(content.get('notable_voices', []))} 条")
+        log.info(f"   论文: {len(content.get('papers', []))} 篇 | GitHub 项目: {len(content.get('github_picks', []))} 个")
+        log.info(f"   落地风向标: {len(content.get('landing_signals', []))} 条 | 趋势: {len(content.get('trends', []))} 条")
+        log.info(f"   飞书卡片元素数: {len(card_preview.get('elements', []))}")
+    else:
+        log.info("🪽 推送飞书机器人 ...")
+        send_feishu(content, page_url)
 
-    log.info("📧 邮件 ...")
-    send_email(content, page_url or "#")
+        log.info("📧 邮件备份 ...")
+        send_email(content, page_url or "#")
 
     log.info("=" * 60)
     log.info("完成！")

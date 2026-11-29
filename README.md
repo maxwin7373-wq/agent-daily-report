@@ -1,199 +1,85 @@
-# AI 日报 —— 每日 AI 信息过滤器
+# AI 日报 v4 —— AIHOT 融合增强版（飞书推送）
 
-每天自动从 GitHub、Hacker News、arXiv 等多个信息源抓取最有价值的 AI 资讯，用 DeepSeek 生成全中文日报，部署为精美的手机友好网页，并通过企业微信/邮件推送通知。
+每天自动融合 **[AIHOT (aihot.news)](https://aihot.news)** 的多源聚簇热点、**GitHub 热门 Agent / Skill / MCP 开源项目**、**arXiv 论文**、**Hacker News 讨论** 与 **Product Hunt AI 产品**，由 DeepSeek 生成高信息密度全中文日报，部署为手机/暗色模式友好的 GitHub Pages 卡片网页，并通过**飞书机器人交互式卡片**每日推送。
 
 ---
 
-## 你每天会收到什么？
+## 每天你会收到什么？
 
-📱 **企业微信消息**（早上 8:00）：3 条今日必知 + 完整日报链接
+🪽 **飞书交互式卡片**（北京时间每天 08:15）：
+- 今日一句话头条
+- 🔥 **今日必知**（1-3 条，优先取自 AIHOT 实时热点榜 + 每日要闻）
+- ⭐ **热门 Skill / Agent 开源项目**（3-5 个，直出 Star 数、新星标识与项目亮点）
+- 💬 大佬观点 / 📄 论文 / 📡 落地风向标速览 + 一键跳转完整网页日报
 
-🌐 **点击链接**：打开精美卡片网页，包含 6 大板块：
+🌐 **完整卡片网页（6 大板块）**：
 
-| 板块 | 内容 | 数量 |
+| 板块 | 核心信源（AIHOT 融合策略） | 数量 |
 |---|---|---|
-| 今日必知 | 当天最重要的 AI 大事 | 1-3 条 |
-| 大佬说了啥 | AI 领域关键人物的最新观点 | 2-3 条 |
-| 值得读的论文 | arXiv 新论文的大白话解读 | 1-2 篇 |
-| 热门开源项目 | GitHub 热门 Agent/Skill/工具 | 3-5 个 |
-| 落地风向标 | 谁在用 AI 做产品/赚钱 | 1-2 条 |
-| 趋势洞察 | 今天的 AI 世界在往哪走 | 3 条 |
+| **今日必知** | AIHOT 实时热点榜 + AIHOT 每日要闻 + 24h 精选（HN 补充） | 1-3 条 |
+| **大佬说了啥** | AIHOT 行业大佬观点（X/博客/专访）+ HN 高赞评论补充 | 2-3 条 |
+| **值得读的论文** | AIHOT 精选论文/评估研究 + arXiv 最新论文（大白话解读） | 1-2 篇 |
+| **热门开源项目** | **GitHub 热门 Agent / Skill / MCP / Claude Code 工具（新星榜 + AIHOT 提及反哺）** | 3-5 个 |
+| **落地风向标** | AIHOT 产品发布/商业化/实战工作流 + Product Hunt AI 产品 | 1-2 条 |
+| **趋势洞察** | DeepSeek 基于全源数据提炼的深度判断 | 3 条 |
 
-📧 **邮件备份**（同时发送）：精简摘要 + 网页链接
-
----
-
-## 部署教程（保姆级）
-
-预计 20 分钟完成。
+📧 **邮件备份**（可选）：若配置了 SMTP 密钥，同步发送精简摘要 + 网页链接。
 
 ---
 
-### 第一步：创建 GitHub 仓库并上传文件
+## 飞书机器人配置（二选一即可）
 
-1. 登录 GitHub（没账号先注册：https://github.com）
-2. 点右上角 **+** → **New repository**
-3. 填写：
-   - 仓库名：`agent-daily-report`
-   - 可见性：**Private**（私有）
-4. 点 **Create repository**
-5. 在空仓库页面点 **uploading an existing file**
-6. 把解压后的所有文件拖进去（包括 `.github` 隐藏文件夹）
-   - Mac 显示隐藏文件：`Cmd + Shift + .`
-   - Windows：文件管理器 → 查看 → 勾选「隐藏的项目」
-7. 点 **Commit changes**
+进入仓库 **Settings → Secrets and variables → Actions → New repository secret**，按你使用的飞书机器人类型配置对应 Secret：
 
----
+### 方式一：飞书群自定义机器人 Webhook（推荐，1 分钟搞定）
 
-### 第二步：开启 GitHub Pages
+1. 在飞书里打开接收日报的群（也可以建一个只有你自己的单人群）
+2. 群设置 → **群机器人** → **添加机器人** → 选择 **自定义机器人**
+3. 复制生成的 Webhook 地址（形如 `https://open.feishu.cn/open-apis/bot/v2/hook/xxxxxxxx`）
+4. （可选）如果开启了「签名校验」，同时复制加签密钥
+5. 在 GitHub Secrets 中添加：
 
-1. 进入仓库 → **Settings**（顶部标签栏）
-2. 左侧菜单找到 **Pages**
-3. **Source** 选择 **Deploy from a branch**
-4. **Branch** 选择 `main`，文件夹选择 `/docs`
-5. 点 **Save**
-6. 等 1-2 分钟，页面顶部会显示你的网址，形如：
-   `https://你的用户名.github.io/agent-daily-report`
-7. **复制这个网址**，后面要用
-
----
-
-### 第三步：获取各项密钥
-
-#### 3.1 DeepSeek API Key
-
-1. 打开 https://platform.deepseek.com/
-2. 注册登录 → 左侧 **API Keys** → **创建 API Key**
-3. 复制保存（形如 `sk-xxxxxxxx`）
-
-#### 3.2 企业微信群机器人
-
-1. 打开企业微信，创建一个群（或用已有的群，哪怕只有你自己也行）
-2. 点击群右上角 **...** → **群机器人** → **添加群机器人**
-3. 机器人名称填 `AI 日报`
-4. 创建后会显示一个 **Webhook 地址**，形如：
-   `https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxxxxxxx`
-5. **复制这个地址**
-
-#### 3.3 邮箱 SMTP（备份渠道）
-
-**Gmail：**
-1. https://myaccount.google.com/security → 开启两步验证
-2. 两步验证页面底部 → 应用专用密码 → 创建 → 复制 16 位密码
-
-**QQ 邮箱：**
-1. mail.qq.com → 设置 → 账户 → 开启 SMTP 服务 → 复制授权码
-
-**163 邮箱：**
-1. mail.163.com → 设置 → POP3/SMTP → 开启 → 设置授权密码
-
-#### 3.4 GitHub Token（可选但推荐）
-
-1. https://github.com/settings/tokens
-2. **Generate new token (classic)** → 勾选 `public_repo` → 生成 → 复制
-
----
-
-### 第四步：配置 GitHub Secrets
-
-进入仓库 → **Settings** → 左侧 **Secrets and variables** → **Actions** → **New repository secret**
-
-逐个添加：
-
-| 第几个 | Name（照抄） | Secret（填你自己的） |
+| Secret 名称 | 必填 | 说明 |
 |---|---|---|
-| 1 | `WECOM_WEBHOOK_URL` | 企业微信机器人 Webhook 地址 |
-| 2 | `DEEPSEEK_API_KEY` | DeepSeek API Key |
-| 3 | `GITHUB_PAGES_URL` | 第二步获得的网址（如 `https://xxx.github.io/agent-daily-report`） |
-| 4 | `SMTP_SERVER` | SMTP 服务器（Gmail: `smtp.gmail.com` / QQ: `smtp.qq.com`） |
-| 5 | `SMTP_PORT` | `587` |
-| 6 | `SMTP_USER` | 你的发件邮箱 |
-| 7 | `SMTP_PASSWORD` | 邮箱应用专用密码/授权码 |
-| 8 | `TO_EMAIL` | 收件邮箱 |
-| 9 | `GH_PAT` | GitHub Token（如果做了 3.4） |
+| `FEISHU_WEBHOOK_URL` | ✅ | 飞书自定义机器人 Webhook 地址 |
+| `FEISHU_WEBHOOK_SECRET` | 可选 | 若机器人开启了签名校验则填写 |
 
-> 每个 Secret 的添加方法：点 **New repository secret** → Name 填名称 → Secret 填值 → 点 **Add secret**
+### 方式二：飞书自建应用机器人（支持直接私聊推送）
 
----
+如果你在飞书开放平台创建了自己的应用机器人：
 
-### 第五步：测试运行
-
-1. 进入仓库 → **Actions** 标签
-2. 如有黄色提示，点 **I understand my workflows, go ahead and enable them**
-3. 左侧点 **每日 AI 日报** → 右侧 **Run workflow** → **Run workflow**
-4. 等 2-3 分钟，状态变绿 ✅ 后：
-   - 企业微信群里应该收到了摘要消息
-   - 邮箱里应该收到了邮件
-   - 打开你的 GitHub Pages 网址，能看到完整的卡片日报
-
-### 第六步：大功告成！🎉
-
-从此每天早上 8:00，你在企业微信里就能收到 AI 日报推送。通勤路上点开链接，5 分钟掌握 AI 圈最新动态。
+| Secret 名称 | 必填 | 说明 |
+|---|---|---|
+| `FEISHU_APP_ID` | ✅ | 飞书应用 App ID（如 `cli_xxx`） |
+| `FEISHU_APP_SECRET` | ✅ | 飞书应用 App Secret |
+| `FEISHU_RECEIVE_ID` | ✅ | 接收者 ID（群聊 `oc_xxx` / 个人 `ou_xxx` / 邮箱） |
+| `FEISHU_RECEIVE_ID_TYPE` | 可选 | `chat_id` / `open_id` / `email`，不填会自动根据前缀识别 |
 
 ---
 
-## 后续调整
+## 其他 GitHub Secrets 说明
 
-### 修改推送时间
-
-编辑 `.github/workflows/daily_report.yml`：
-
-| 北京时间 | cron 值 |
-|---|---|
-| 7:00 | `'0 23 * * *'` |
-| 8:00 | `'0 0 * * *'`（默认） |
-| 9:00 | `'0 1 * * *'` |
-
-### 修改关注方向
-
-编辑 `daily_report.py` 顶部的 `KEYWORDS` 列表，添加或删除关键词。
-
-### 暂停/恢复日报
-
-Actions → 左侧选工作流 → 右上角 **...** → **Disable/Enable workflow**
+| Secret 名称 | 必填 | 说明 |
+|---|---|---|
+| `DEEPSEEK_API_KEY` | 推荐 | DeepSeek API Key（未配置时自动降级使用 AIHOT 中文兜底模板） |
+| `PAGES_URL` | 推荐 | GitHub Pages 网址（如 `https://maxwin7373-wq.github.io/agent-daily-report`） |
+| `SMTP_SERVER` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASSWORD` / `TO_EMAIL` | 可选 | 邮件备份渠道，不填则自动跳过 |
+| `GH_PAT` | 可选 | 自定义 GitHub Token（不填会自动使用 GitHub Actions 内置 `GITHUB_TOKEN`） |
 
 ---
 
-## 费用
+## 本地调试
 
-- **GitHub Actions**：每月 2000 分钟免费，每次运行约 2 分钟，完全够用
-- **GitHub Pages**：免费
-- **DeepSeek**：每次不到 0.01 元人民币
-- **企业微信机器人**：免费
-- **总计**：几乎零成本
+无需安装任何第三方依赖（纯 Python 3.12 标准库）：
 
----
-
-## 常见问题
-
-**Q：企业微信没收到消息？**
-检查 `WECOM_WEBHOOK_URL` 是否正确复制。在浏览器里直接访问这个 URL（去掉 send 后面的参数），看是否返回正常。
-
-**Q：网页打不开？**
-确认已在 Settings → Pages 中配置好 Source 为 main 分支的 /docs 文件夹。首次部署需要等 2-5 分钟。
-
-**Q：日报内容是英文的？**
-DeepSeek API Key 未生效。检查 `DEEPSEEK_API_KEY` Secret。
-
-**Q：GitHub Actions 60 天后停了？**
-仓库无活动 60 天后 Actions 自动暂停。去 Actions 页面重新启用即可。
-
----
-
-## 项目结构
-
-```
-agent-daily-report/
-├── .github/workflows/
-│   └── daily_report.yml    ← 定时任务 + Pages 部署
-├── docs/                   ← 网页日报存放目录（自动生成）
-│   ├── index.html          ← 最新一期
-│   └── 2026-03-28.html     ← 按日期归档
-├── daily_report.py         ← 主脚本
-├── .gitignore
-└── README.md
+```bash
+# 仅测试采集、渲染与飞书卡片构建（不实际发飞书/邮件）
+python3 daily_report.py --dry-run --output-dir /tmp/ai-daily-preview
 ```
 
-## 许可
+---
 
-MIT License
+## 致谢与数据来源
+
+- 热点聚合与精选数据来自 **[AIHOT (aihot.news)](https://aihot.news)** 公开只读 API（遵循其非商业个人使用与溯源规范）。
+- 开源项目、论文与社区讨论补充来自 GitHub、arXiv、Hacker News 与 Product Hunt。
