@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0">
+<title>AI 日报 · 2026年11月29日</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans SC','PingFang SC','Hiragino Sans GB',sans-serif;background:#fafaf9;color:#1c1917;line-height:1.6;-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%}
+.container{max-width:660px;margin:0 auto;padding:12px 16px 28px}
+.header{padding:16px 0 12px}
+.date{font-size:12px;color:#78716c;letter-spacing:.4px;display:flex;justify-content:space-between;align-items:center}
+.pill{font-size:10px;background:#eef2ff;color:#4338ca;padding:2px 8px;border-radius:999px;font-weight:600}
+h1{font-size:22px;font-weight:700;margin:4px 0}
+.headline{font-size:14px;padding:10px 12px;background:#fef3c7;border-radius:8px;color:#92400e;font-weight:500;margin:8px 0 0}
+.section{margin:22px 0 0}
+.st{font-size:15px;font-weight:600;margin:0 0 10px;display:flex;align-items:center;gap:6px}
+.si{width:22px;height:22px;border-radius:5px;display:flex;align-items:center;justify-content:center;font-size:12px;color:#fff;flex-shrink:0}
+.card{display:block;background:#fff;border:1px solid #e7e5e4;border-radius:10px;padding:12px 14px;margin:0 0 10px;text-decoration:none;color:inherit;transition:border-color .15s,transform .15s}
+.card:hover{border-color:#a8a29e}
+.ch{display:flex;justify-content:space-between;align-items:flex-start;gap:6px}
+.ct{font-size:14px;font-weight:600;color:#1c1917;line-height:1.45}
+.badge{font-size:10px;padding:2px 6px;border-radius:4px;white-space:nowrap;font-weight:600;flex-shrink:0}
+.imp-high{background:#fee2e2;color:#dc2626}
+.imp-med{background:#fef3c7;color:#d97706}
+.imp-new{background:#dcfce7;color:#166534}
+.cd{font-size:13px;color:#44403c;margin:6px 0;line-height:1.7}
+.cs{font-size:11px;color:#a8a29e}
+.link-hint{color:#2563eb}
+.cm{display:flex;justify-content:space-between;font-size:12px;color:#78716c;margin:6px 0 0}
+.voice-who{font-size:13px;font-weight:600;color:#7c3aed}
+.paper-title{font-size:13px;font-weight:600;color:#0f172a;line-height:1.45}
+.paper-why{font-size:12px;color:#0369a1;background:#e0f2fe;padding:6px 8px;border-radius:6px;margin:6px 0 0;line-height:1.5}
+.tags{display:flex;flex-wrap:wrap;gap:4px;margin:6px 0 0}
+.tag{font-size:10px;padding:2px 6px;border-radius:4px;background:#f5f5f4;color:#57534e}
+.landing-card{background:#fffbeb;border-color:#fde68a}
+.trend-item{display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-bottom:1px solid #f5f5f4}
+.trend-item:last-child{border-bottom:none}
+.trend-num{width:22px;height:22px;border-radius:50%;background:#e7e5e4;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:600;color:#57534e;flex-shrink:0}
+.trend-item p{font-size:13px;color:#44403c;line-height:1.65}
+.archive{margin:20px 0 0;padding:10px 12px;background:#f5f5f4;border-radius:8px;font-size:11px;color:#78716c;line-height:1.8}
+.arch-link{color:#44403c;text-decoration:none}
+.arch-link:hover{text-decoration:underline}
+.footer{text-align:center;padding:20px 0 8px;font-size:11px;color:#a8a29e;line-height:1.8}
+.footer a{color:#78716c;text-decoration:none}
+.footer a:hover{text-decoration:underline}
+@media(prefers-color-scheme:dark){
+body{background:#1c1917;color:#e7e5e4}
+.pill{background:#312e81;color:#c7d2fe}
+.card{background:#292524;border-color:#44403c}
+.card:hover{border-color:#78716c}
+.ct,.paper-title{color:#f5f5f4}
+.cd{color:#d6d3d1}
+.headline{background:#451a03;color:#fbbf24}
+.landing-card{background:#422006;border-color:#92400e}
+.tag{background:#1c1917;color:#a8a29e}
+.trend-num{background:#44403c;color:#d6d3d1}
+.trend-item{border-color:#292524}
+.trend-item p{color:#d6d3d1}
+.paper-why{background:#0c4a6e;color:#7dd3fc}
+.voice-who{color:#a78bfa}
+.archive{background:#292524;color:#a8a29e}
+.arch-link{color:#d6d3d1}
+.link-hint{color:#60a5fa}
+}
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="header">
+    <div class="date"><span>2026年11月29日 · 星期日</span><span class="pill">AIHOT 融合增强版</span></div>
+    <h1>AI 日报</h1>
+    <div class="headline">💡 MiniMax 评估内部模型逆向能力：200 万行 Rust 克</div>
+  </div>
+
+  <div class='section'><div class='st'><span class='si' style='background:#dc2626'>!</span>今日必知</div><a href="https://malspark.com/blog/malicious-gguf-models-hugging-face/" target="_blank" rel="noopener noreferrer" class="card ">
+          <div class="ch"><span class="ct">Hugging Face 上 5 个含隐藏恶意软件的 GGUF 模型累计下载 2428 次</span><span class="badge imp-high">重要</span></div>
+          <p class="cd">安全研究方 Malspark 对 Hugging Face 全部 3273389 个公开模型仓库扫描后，发现 5 个含恶意 GGUF 模型，截至 11 月 27 日累计 2428 次下载，均仍在线。</p>
+          <span class="cs">来源：AIHOT · Hacker News：AI 热帖 · <span class="link-hint">点击查看原文 →</span></span>
+        </a><a href="https://techcrunch.com/2026/11/28/openais-new-countersuit-accuses-apple-of-unlawfully-pressuring-vendors/" target="_blank" rel="noopener noreferrer" class="card ">
+          <div class="ch"><span class="ct">OpenAI 反诉 Apple 非法施压供应商并窃取商业秘密</span><span class="badge imp-med">关注</span></div>
+          <p class="cd">在 Apple 今年夏天起诉 OpenAI 窃取商业秘密后，OpenAI 提出反诉，指控 Apple 在其筹备进入硬件市场时非法施压供应商拒绝与 OpenAI 合作，并用宽泛的雇佣限制阻碍其招聘工程师，还指控 Apple 窃取商业秘密。</p>
+          <span class="cs">来源：AIHOT · TechCrunch：AI（RSS） · <span class="link-hint">点击查看原文 →</span></span>
+        </a><a href="https://www.ithome.com/1/033/977.htm" target="_blank" rel="noopener noreferrer" class="card ">
+          <div class="ch"><span class="ct">美国多个学区屏蔽谷歌 AI 功能，并考虑弃用谷歌产品</span><span class="badge imp-med">关注</span></div>
+          <p class="cd">据美联社报道，美国多个学区正在屏蔽谷歌 AI 功能，洛杉矶学区已在配发设备上静默禁用搜索中的 AI 概览，纽约、芝加哥等学区也在评估替代方案。此前谷歌曾表示不会将搜索与教育版 AI 工具拆分，并宣布未来几个月内对 K-12 学校默认关闭 Gemini 和搜索 AI 工具；数百名谷歌员工也请愿要求允许学校关闭 AI 而不影响完整搜索功能。</p>
+          <span class="cs">来源：AIHOT · IT之家·人工智能 · <span class="link-hint">点击查看原文 →</span></span>
+        </a></div>
+  <div class='section'><div class='st'><span class='si' style='background:#7c3aed'>&#x1f4ac;</span>大佬说了啥</div><a href="https://simonwillison.net/2026/Nov/28/code-driven-ai-illustrations/" target="_blank" rel="noopener noreferrer" class="card ">
+          <div class="voice-who">Simon Willison 博客</div>
+          <p class="cd">Simon Willison 在 AI Studio 用 Gemini 4 Neon 迭代生成 Kakapo 保育项目复古风格 SVG 海报，并核对发现海报中的数字经 Google 搜索后全部正确。</p>
+          <span class="cs"><span class="link-hint">查看原帖/出处 →</span></span>
+        </a><a href="https://x.com/OpenRouter/status/2126685067229769892" target="_blank" rel="noopener noreferrer" class="card ">
+          <div class="voice-who">X：OpenRouter (@OpenRouter)</div>
+          <p class="cd">OpenRouter 分析其平台上付费 token 的混合实际价格从 1 月 5 日到 11 月 16 日下降了 83%，每百万 token 从 $0.84 降至 $0.15。其中 47% 来自缓存改善，原因是 agent 流量增加且缓存技术本身进步，30% 来自工作负载转向更便宜的开源权重模型，来自模型直接下调标价的不到 1%。</p>
+          <span class="cs"><span class="link-hint">查看原帖/出处 →</span></span>
+        </a><a href="https://x.com/AravSrinivas/status/2126900633471246499" target="_blank" rel="noopener noreferrer" class="card ">
+          <div class="voice-who">X：Aravind Srinivas（Perplexity CEO） (@AravSrinivas)</div>
+          <p class="cd">Perplexity CEO Aravind Srinivas 表示，上一个完整周 Perplexity 约 70% 的外部 token 消耗来自 Computer 和 Teammates，仅约 30% 来自 Ask。Teammates 刚上线，token 份额在过去几天已翻倍；平台大部分算力已投向智能体执行多步工作、维护记忆和后台定期任务，产品重心已从搜索问答转向完成工作。</p>
+          <span class="cs"><span class="link-hint">查看原帖/出处 →</span></span>
+        </a></div>
+  <div class='section'><div class='st'><span class='si' style='background:#0369a1'>&#x1f4c4;</span>值得读的论文</div><a href="https://mp.weixin.qq.com/s/qUleB85D-VEQx4RO_Wfjsw" target="_blank" rel="noopener noreferrer" class="card ">
+          <div class="paper-title">MiniMax 评估内部模型逆向能力：200 万行 Rust 克隆知名二进制分析软件</div>
+          <p class="cd">MiniMax 发布对内部最智能模型逆向工程能力的内部评估报告，称模型可自主编排多智能体对闭源软件做端到端功能复刻，并绕过代码混淆与虚拟化保护。</p>
+          <div class="paper-why">💡 MiniMax 以内部模型实测闭源软件克隆与虚拟化脱壳，给出了具体数字和能力边界，对关注软件保护体系的读者有参考价值。</div>
+        </a><a href="https://the-decoder.com/new-study-casts-doubt-on-how-ai-companies-test-the-safety-systems-meant-to-keep-their-agents-in-check/" target="_blank" rel="noopener noreferrer" class="card ">
+          <div class="paper-title">英国 AISI 研究：优化攻击可将 OpenAI 生产监控器漏检率从 0.2% 推高至 22.7%</div>
+          <p class="cd">英国 AI Security Institute 的一项研究质疑 AI 公司测试智能体安全监控器的方法是否可靠。</p>
+          <div class="paper-why">💡 AIHOT 高分推荐，值得关注其能力边界与实践启示。</div>
+        </a></div>
+  <div class='section'><div class='st'><span class='si' style='background:#059669'>&#x2605;</span>热门开源项目（Agent / Skill / 工具）</div><a href="https://github.com/deepseek-ai/dsh-superagent-prototype" target="_blank" rel="noopener noreferrer" class="card ">
+          <div class="ch"><span class="ct">deepseek-ai/dsh-superagent-prototype</span><span class="badge imp-new">近期新星</span></div>
+          <p class="cd">Towards a More Autonomous Agent System（语言：TypeScript，日均 +885.4 ★）</p>
+          <div class="cm"><span>★ 24,792</span><span class="link-hint">GitHub →</span></div>
+          <div class="tags"><span class="tag">TypeScript</span></div>
+        </a><a href="https://github.com/GoogleChrome/modern-web-guidance" target="_blank" rel="noopener noreferrer" class="card ">
+          <div class="ch"><span class="ct">GoogleChrome/modern-web-guidance</span></div>
+          <p class="cd">Keep your coding agent up to date with the latest web best practices（语言：未知，日均 +109.7 ★）</p>
+          <div class="cm"><span>★ 27,425</span><span class="link-hint">GitHub →</span></div>
+          <div class="tags"><span class="tag">Agent</span><span class="tag">AI</span></div>
+        </a><a href="https://github.com/janestreet/agent_skills" target="_blank" rel="noopener noreferrer" class="card ">
+          <div class="ch"><span class="ct">janestreet/agent_skills</span><span class="badge imp-new">近期新星</span></div>
+          <p class="cd">Agent skills（语言：未知，日均 +488.6 ★）</p>
+          <div class="cm"><span>★ 12,215</span><span class="link-hint">GitHub →</span></div>
+          <div class="tags"><span class="tag">Agent</span><span class="tag">AI</span></div>
+        </a><a href="https://github.com/erkamyaman/rust-anything" target="_blank" rel="noopener noreferrer" class="card ">
+          <div class="ch"><span class="ct">erkamyaman/rust-anything</span><span class="badge imp-new">近期新星</span></div>
+          <p class="cd">Rewrite your app in Rust, piece by piece, checked against the original at every step. Works with TypeScript, JavaScript, Python, Go, Ruby, Java, C, PHP, C#, Kotlin and PowerShell.（语言：Rust，日均 +935.2 ★）</p>
+          <div class="cm"><span>★ 11,222</span><span class="link-hint">GitHub →</span></div>
+          <div class="tags"><span class="tag">agent-skills</span><span class="tag">claude-code</span><span class="tag">cli</span><span class="tag">code-migration</span></div>
+        </a><a href="https://github.com/ersinkoc/phonebox" target="_blank" rel="noopener noreferrer" class="card ">
+          <div class="ch"><span class="ct">ersinkoc/phonebox</span><span class="badge imp-new">近期新星</span></div>
+          <p class="cd">Turn an old Android phone into a customizable desk panel and touch control deck for Windows, Linux and macOS. 124 widgets and 30 templates for system stats, AI coding, media and automation, in 13 languages. USB or paired Wi-Fi. No cloud required.（语言：JavaScript，日均 +403.0 ★）</p>
+          <div class="cm"><span>★ 8,464</span><span class="link-hint">GitHub →</span></div>
+          <div class="tags"><span class="tag">android</span><span class="tag">claude-code</span><span class="tag">codex</span><span class="tag">dashboard</span></div>
+        </a></div>
+  <div class='section'><div class='st'><span class='si' style='background:#d97706'>&#x1f4e1;</span>落地风向标</div><a href="https://x.com/MeshyAI/status/2126713542724472988" target="_blank" rel="noopener noreferrer" class="card landing-card">
+          <div class="ct">Meshy 发布 Meshy 7.5：单次生成高模与低模，面向实时 3D 管线</div>
+          <p class="cd">Meshy 发布 Meshy 7.5，单次生成可同时输出百万面级高模和约 2% 面数的低模，低模附带烘焙法线贴图与低失真 UV，无需手动优化。新增 Add Low-Poly 提供 More Faces 与 Fewer Faces 两档，官方基准称其 UV 失真最低，42 个文字测试对象的字符恢复率达 99.9%，覆盖拉丁、西里尔、中、日、韩文。</p>
+        </a><a href="https://x.com/PixVerse/status/2126647380431048983" target="_blank" rel="noopener noreferrer" class="card landing-card">
+          <div class="ct">PixVerse Canvas 推出情绪控制面板</div>
+          <p class="cd">你的 AI 角色外形已经有了，表情却还不到位。
+
+隆重推出情绪控制面板。
+
+选一种情绪，角色的表情就会随之变化。更温暖、更悲伤、更紧张——无需重写提示词。
+
+现在就在 PixVerse Canvas 上试用。黑五期间最高可享 59% 折扣。</p>
+        </a></div>
+  <div class='section'><div class='st'><span class='si' style='background:#57534e'>&#x2192;</span>趋势洞察</div><div class="trend-item"><span class="trend-num">1</span><p>头部模型厂商在智能体自主编排与推理能力上持续突破，长程任务成为竞争焦点。</p></div><div class="trend-item"><span class="trend-num">2</span><p>开源 Agent / Skill / MCP 工具链快速普及，个人开发者构建自动化工作流门槛大幅下降。</p></div><div class="trend-item"><span class="trend-num">3</span><p>AI 基础设施、安全治理与商业化成本效率正成为行业关注的新核心。</p></div></div>
+
+  <div class="archive">往期归档：<a href="2026-04-06.html" class="arch-link">2026-04-06</a> · <a href="2026-04-05.html" class="arch-link">2026-04-05</a> · <a href="2026-04-04.html" class="arch-link">2026-04-04</a> · <a href="2026-04-03.html" class="arch-link">2026-04-03</a> · <a href="2026-04-02.html" class="arch-link">2026-04-02</a> · <a href="2026-04-01.html" class="arch-link">2026-04-01</a> · <a href="2026-03-31.html" class="arch-link">2026-03-31</a></div>
+
+  <div class="footer">
+    数据来源：<a href="https://aihot.news" target="_blank" rel="noopener noreferrer">AIHOT (aihot.news)</a> / GitHub / arXiv / HN / Product Hunt<br>
+    由 DeepSeek + GitHub Actions 自动生成并推送至飞书
+  </div>
+</div>
+</body>
+</html>
