@@ -565,6 +565,7 @@ def _fmt_aihot_items(items, limit=8):
 
 
 def generate_content(aihot, github, arxiv, hn, producthunt, techcrunch, api_key):
+    api_key = re.sub(r"\s+", "", api_key or "")
     if not api_key:
         log.info("未配置 DEEPSEEK_API_KEY，使用智能兜底模板")
         return _fallback(aihot, github, arxiv, hn, producthunt, techcrunch)
@@ -757,7 +758,16 @@ def generate_content(aihot, github, arxiv, hn, producthunt, techcrunch, api_key)
         if text.endswith("```"):
             text = text[:-3]
         parsed = json.loads(text.strip())
+        log.info("DeepSeek 内容生成成功")
         return parsed
+    except HTTPError as e:
+        err_body = ""
+        try:
+            err_body = e.read().decode("utf-8", errors="ignore")[:300]
+        except Exception:
+            pass
+        log.warning(f"LLM HTTP 错误 {e.code}，切换兜底模板: {err_body or e}")
+        return _fallback(aihot, github, arxiv, hn, producthunt, techcrunch)
     except Exception as e:
         log.warning(f"LLM 生成失败，切换兜底模板: {e}")
         return _fallback(aihot, github, arxiv, hn, producthunt, techcrunch)
@@ -1409,9 +1419,9 @@ def main():
     log.info("AI 日报 v4（AIHOT 融合增强版）—— 开始生成")
     log.info("=" * 60)
 
-    gh_token = os.environ.get("GITHUB_TOKEN")
-    deepseek_key = os.environ.get("DEEPSEEK_API_KEY")
-    pages_url = os.environ.get("PAGES_URL", "").strip()
+    gh_token = (os.environ.get("GITHUB_TOKEN") or "").strip()
+    deepseek_key = (os.environ.get("DEEPSEEK_API_KEY") or "").strip()
+    pages_url = (os.environ.get("PAGES_URL") or "").strip()
 
     # 1. 采集 AIHOT
     log.info("📡 AIHOT (aihot.news) ...")
