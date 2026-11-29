@@ -23,8 +23,6 @@
 | **落地风向标** | AIHOT 产品发布/商业化/实战工作流 + Product Hunt AI 产品 | 1-2 条 |
 | **趋势洞察** | DeepSeek 基于全源数据提炼的深度判断 | 3 条 |
 
-📧 **邮件备份**（可选）：若配置了 SMTP 密钥，同步发送精简摘要 + 网页链接。
-
 ---
 
 ## 飞书机器人配置（二选一即可）
@@ -63,7 +61,6 @@
 |---|---|---|
 | `DEEPSEEK_API_KEY` | 推荐 | DeepSeek API Key（未配置时自动降级使用 AIHOT 中文兜底模板） |
 | `PAGES_URL` | 推荐 | GitHub Pages 网址（如 `https://maxwin7373-wq.github.io/agent-daily-report`） |
-| `SMTP_SERVER` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASSWORD` / `TO_EMAIL` | 可选 | 邮件备份渠道，不填则自动跳过 |
 | `GH_PAT` | 可选 | 自定义 GitHub Token（不填会自动使用 GitHub Actions 内置 `GITHUB_TOKEN`） |
 
 ---
@@ -73,7 +70,7 @@
 无需安装任何第三方依赖（纯 Python 3.12 标准库）：
 
 ```bash
-# 仅测试采集、渲染与飞书卡片构建（不实际发飞书/邮件）
+# 仅测试采集、渲染与飞书卡片构建（不实际发飞书）
 python3 daily_report.py --dry-run --output-dir /tmp/ai-daily-preview
 ```
 

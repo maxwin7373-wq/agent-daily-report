@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-AI 日报 v4 —— AIHOT 融合增强版（飞书机器人 + GitHub Pages + 邮件备份）
+AI 日报 v4 —— AIHOT 融合增强版（飞书机器人 + GitHub Pages）
 
 信息源策略：
   1. AIHOT 公开 API (aihot.news) — 实时热点榜 / 每日要闻 / 精选动态 / 大佬观点 / 论文研究 / AI 产品与实战
@@ -13,7 +13,6 @@ AI 日报 v4 —— AIHOT 融合增强版（飞书机器人 + GitHub Pages + 邮
 输出渠道：
   1. GitHub Pages 精美卡片网页（完整 6 大板块，手机/暗色模式友好）
   2. 飞书机器人交互式卡片推送（支持群自定义机器人 Webhook / 加签，以及飞书自建应用机器人）
-  3. 邮件备份推送（可选，精简摘要 + 网页链接）
 """
 
 import argparse
@@ -25,13 +24,8 @@ import json
 import logging
 import os
 import re
-import smtplib
 import time
 from datetime import datetime, timedelta, timezone
-from email.header import Header
-from email.mime.multipart import MIMEMultipart
-from email.mime.text import MIMEText
-from email.utils import formataddr
 from html import escape as html_escape
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -1315,88 +1309,6 @@ def send_feishu(content, page_url):
 
 
 # ---------------------------------------------------------------------------
-# 邮件备份（可选渠道）
-# ---------------------------------------------------------------------------
-
-def send_email(content, page_url):
-    smtp_server = os.environ.get("SMTP_SERVER")
-    smtp_user = os.environ.get("SMTP_USER")
-    smtp_pass = os.environ.get("SMTP_PASSWORD")
-    to_email = os.environ.get("TO_EMAIL")
-
-    if not all([smtp_server, smtp_user, smtp_pass, to_email]):
-        log.info("邮件配置不完整，跳过邮件备份")
-        return
-
-    smtp_port = int((os.environ.get("SMTP_PORT") or "587").strip())
-    now = datetime.now(CN_TZ)
-    date_str = now.strftime("%m月%d日")
-    headline = content.get("headline", "")
-
-    stories_li = ""
-    for s in content.get("top_stories", [])[:3]:
-        summary_short = s.get("summary", "")[:120] + "..."
-        url = s.get("url") or "#"
-        stories_li += (
-            f'<li style="margin:8px 0">'
-            f'<a href="{html_escape(url)}" style="color:#1d4ed8;text-decoration:none;font-weight:500">{html_escape(s.get("title", ""))}</a>'
-            f'<br><span style="font-size:13px;color:#78716c">{html_escape(summary_short)}</span></li>'
-        )
-
-    gh_li = ""
-    for g in content.get("github_picks", [])[:5]:
-        try:
-            stars = f"{int(g.get('stars', 0)):,}"
-        except (ValueError, TypeError):
-            stars = str(g.get("stars", 0))
-        gh_li += (
-            f'<li style="margin:6px 0"><strong>{html_escape(g.get("name", ""))}</strong> (★{stars})'
-            f'<br><span style="font-size:13px;color:#78716c">{html_escape(g.get("summary", "")[:90])}...</span></li>'
-        )
-
-    email_html = f"""<!DOCTYPE html><html><head><meta charset="UTF-8"></head>
-<body style="margin:0;padding:0;background:#fafaf9;font-family:-apple-system,sans-serif">
-<table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:20px 16px">
-<table width="100%" style="max-width:560px">
-<tr><td style="padding:0 0 12px">
-  <p style="font-size:11px;color:#a8a29e;margin:0">{date_str} · AIHOT 融合增强版</p>
-  <h1 style="font-size:18px;margin:2px 0">AI 日报</h1>
-  <p style="font-size:13px;color:#92400e;background:#fef3c7;padding:6px 10px;border-radius:6px;margin:6px 0">{html_escape(headline)}</p>
-</td></tr>
-<tr><td>
-  <h2 style="font-size:14px;margin:0 0 6px">今日必知</h2>
-  <ul style="padding:0 0 0 16px;margin:0;font-size:13px">{stories_li}</ul>
-</td></tr>
-{"<tr><td style='padding:12px 0 0'><h2 style='font-size:14px;margin:0 0 6px'>热门 Skill / Agent 开源项目</h2><ul style='padding:0 0 0 16px;margin:0;font-size:13px'>" + gh_li + "</ul></td></tr>" if gh_li else ""}
-<tr><td style="padding:16px 0">
-  <a href="{html_escape(page_url)}" style="display:inline-block;background:#1c1917;color:#fff;padding:8px 20px;border-radius:6px;text-decoration:none;font-size:13px;font-weight:500">查看完整日报 →</a>
-  <p style="font-size:11px;color:#a8a29e;margin:6px 0 0">含大佬观点、论文解读、落地风向标与趋势洞察</p>
-</td></tr>
-<tr><td style="padding:12px 0 0;border-top:1px solid #e7e5e4">
-  <p style="font-size:11px;color:#a8a29e;text-align:center">AI 日报 · AIHOT + GitHub + DeepSeek + GitHub Actions</p>
-</td></tr>
-</table>
-</td></tr></table>
-</body></html>"""
-
-    msg = MIMEMultipart("alternative")
-    msg["Subject"] = Header(f"AI 日报 · {date_str} · {headline}", "utf-8")
-    msg["From"] = formataddr((str(Header("AI 日报", "utf-8")), smtp_user))
-    msg["To"] = to_email
-    msg.attach(MIMEText("请用 HTML 邮件客户端查看。", "plain", "utf-8"))
-    msg.attach(MIMEText(email_html, "html", "utf-8"))
-
-    try:
-        with smtplib.SMTP(smtp_server, smtp_port) as server:
-            server.starttls()
-            server.login(smtp_user, smtp_pass)
-            server.sendmail(smtp_user, to_email, msg.as_string())
-        log.info(f"邮件备份已发送至 {to_email}")
-    except Exception as e:
-        log.warning(f"邮件发送失败: {e}")
-
-
-# ---------------------------------------------------------------------------
 # 主流程
 # ---------------------------------------------------------------------------
 
@@ -1411,7 +1323,7 @@ def list_recent_archives(docs_dir, current_date_slug):
 
 def main():
     parser = argparse.ArgumentParser(description="AI 日报 v4（AIHOT 融合增强版 + 飞书推送）")
-    parser.add_argument("--dry-run", action="store_true", help="仅采集数据并渲染网页/卡片预览，不发送飞书与邮件")
+    parser.add_argument("--dry-run", action="store_true", help="仅采集数据并渲染网页/卡片预览，不发送飞书")
     parser.add_argument("--output-dir", default="docs", help="输出网页目录（默认 docs）")
     args = parser.parse_args()
 
@@ -1478,7 +1390,7 @@ def main():
 
     if args.dry_run:
         card_preview = build_feishu_card(content, page_url or "https://example.github.io/agent-daily-report")
-        log.info("🧪 Dry-run 模式：跳过飞书与邮件推送")
+        log.info("🧪 Dry-run 模式：跳过飞书推送")
         log.info(f"   标题: {content.get('headline', '')}")
         log.info(f"   今日必知: {len(content.get('top_stories', []))} 条 | 大佬观点: {len(content.get('notable_voices', []))} 条")
         log.info(f"   论文: {len(content.get('papers', []))} 篇 | GitHub 项目: {len(content.get('github_picks', []))} 个")
@@ -1487,9 +1399,6 @@ def main():
     else:
         log.info("🪽 推送飞书机器人 ...")
         send_feishu(content, page_url)
-
-        log.info("📧 邮件备份 ...")
-        send_email(content, page_url or "#")
 
     log.info("=" * 60)
     log.info("完成！")
