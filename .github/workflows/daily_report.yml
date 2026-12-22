@@ -39,6 +39,7 @@ jobs:
           FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
           FEISHU_RECEIVE_ID: ${{ secrets.FEISHU_RECEIVE_ID }}
           FEISHU_RECEIVE_ID_TYPE: ${{ secrets.FEISHU_RECEIVE_ID_TYPE }}
+          FEISHU_EXTRA_RECEIVE_IDS: ${{ secrets.FEISHU_EXTRA_RECEIVE_IDS }}
           # GitHub Pages 网页地址
           PAGES_URL: ${{ secrets.PAGES_URL }}
         run: python daily_report.py
