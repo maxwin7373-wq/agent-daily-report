@@ -1489,8 +1489,9 @@ def send_feishu(content, page_url):
     app_secret = os.environ.get("FEISHU_APP_SECRET", "").strip()
     receive_id = os.environ.get("FEISHU_RECEIVE_ID", "").strip()
     receive_id_type = os.environ.get("FEISHU_RECEIVE_ID_TYPE", "").strip()
+    extra_receive_ids = list(dict.fromkeys(rid.strip() for rid in os.environ.get("FEISHU_EXTRA_RECEIVE_IDS", "").split(",") if rid.strip() and rid.strip() != receive_id))
 
-    if not webhook_url and not (app_id and app_secret and receive_id):
+    if not webhook_url and not (app_id and app_secret and (receive_id or extra_receive_ids)):
         log.info("未配置飞书机器人（FEISHU_WEBHOOK_URL 或 FEISHU_APP_ID/SECRET/RECEIVE_ID），跳过飞书推送")
         return False
 
@@ -1500,6 +1501,9 @@ def send_feishu(content, page_url):
         sent = send_feishu_webhook(card, webhook_url, webhook_secret or None) or sent
     if app_id and app_secret and receive_id:
         sent = send_feishu_app(card, app_id, app_secret, receive_id, receive_id_type or None) or sent
+    if app_id and app_secret:
+        for extra_receive_id in extra_receive_ids:
+            sent = send_feishu_app(card, app_id, app_secret, extra_receive_id) or sent
     return sent
 
 
